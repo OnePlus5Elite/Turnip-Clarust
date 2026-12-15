@@ -240,9 +240,12 @@ package_driver() {
     esac
     archive="$WORKDIR/Clarust-1.0_${suffix}.zip"
 
-    cp "$output_dir/libvulkan_freedreno.so" "$output_dir/$lib_name"
+    local pkg_dir="$WORKDIR/package"
+    rm -rf "$pkg_dir"
+    mkdir -p "$pkg_dir"
+    cp "$output_dir/libvulkan_freedreno.so" "$pkg_dir/$lib_name"
 
-    python3 - "$mesa_sha" "$header_version" "$MIN_API" "$output_dir/meta.json" "$pretty" "$lib_name" <<'PYMETA'
+    python3 - "$mesa_sha" "$header_version" "$MIN_API" "$pkg_dir/meta.json" "$pretty" "$lib_name" <<'PYMETA'
 import json
 import sys
 from pathlib import Path
@@ -263,7 +266,7 @@ Path(output).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 PYMETA
 
     rm -f "$archive"
-    (cd "$output_dir" && zip -9 -q "$archive" "$lib_name" meta.json)
+    (cd "$pkg_dir" && zip -9 -q "$archive" "$lib_name" meta.json)
     unzip -tq "$archive"
     log "Gerado: $archive"
 }

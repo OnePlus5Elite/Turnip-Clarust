@@ -2,6 +2,19 @@ name: Build Turnip Android
 
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        description: "Variant to build (a7xx, a7xx-oneui, a8xx, a8xx-patched, unified, or all)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - a8xx
+          - a8xx-patched
+          - a7xx
+          - a7xx-oneui
+          - unified
 
 permissions:
   contents: write
@@ -13,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [a7xx, a7xx-oneui, a8xx, a8xx-patched, unified]
+        variant: ${{ fromJSON(github.event.inputs.variant == 'all' && '["a7xx","a7xx-oneui","a8xx","a8xx-patched","unified"]' || format('["{0}"]', github.event.inputs.variant)) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,14 +43,14 @@ jobs:
       - name: Locate ZIP
         id: zip
         run: |
-          archive=$(ls turnip_workdir/Turnip_v27.0.0-R3_*.zip)
+          archive=$(ls turnip_workdir/Clarust-1.0_*.zip)
           test -f "$archive"
           echo "path=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         id: upload
         continue-on-error: true
         with:
-          name: Turnip-v27.0.0-R3-${{ matrix.variant }}
+          name: Clarust-1.0-${{ matrix.variant }}
           path: ${{ steps.zip.outputs.path }}
           if-no-files-found: error
       - name: Save ZIP in a private draft if artifact upload fails
@@ -47,8 +60,8 @@ jobs:
         run: |
           archive="${{ steps.zip.outputs.path }}"
           unzip -tq "$archive"
-          release_url=$(gh release create "ci-turnip-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.variant }}" \
+          release_url=$(gh release create "ci-clarust-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.variant }}" \
             "$archive" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "Turnip R3 ${{ matrix.variant }} build ${GITHUB_RUN_NUMBER}" \
+            --title "Clarust-1.0 ${{ matrix.variant }} build ${GITHUB_RUN_NUMBER}" \
             --notes "GitHub Actions could not store the build artifact. This draft contains the ZIP from the build.")
           printf '[Download the ZIP from the draft release](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"

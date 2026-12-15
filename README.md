@@ -1,7 +1,7 @@
-# Turnip AdrenoTools for Android
+# Clarust-1.0 (Turnip AdrenoTools for Android)
 
-One AdrenoTools package for A840, built with NDK r29 and KGSL.
+AdrenoTools package for A840, built with NDK r29 and KGSL.
 
-Run `bash build_turnip.sh` or **Build Turnip Unified Android** in Actions.
-The ZIP is written to `turnip_workdir/`.
+Run `bash build_turnip.sh` or **Build Turnip Android** in Actions.
+The ZIP is written to `turnip_workdir/` as `Clarust-1.0_<variant>.zip`.
 

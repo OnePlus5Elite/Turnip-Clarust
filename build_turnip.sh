@@ -10,7 +10,7 @@ WORKDIR="$REPO_ROOT/turnip_workdir"
 INSTALL_DIR="$WORKDIR/install"
 NDKVER="android-ndk-r29"
 NDK="$WORKDIR/$NDKVER/toolchains/llvm/prebuilt/linux-x86_64/bin"
-MIN_API=28
+MIN_API=27
 MESA_COMMIT="${MESA_COMMIT:-}"
 VARIANT="${VARIANT:-a7xx}"
 
@@ -226,42 +226,44 @@ EOF
 }
 
 package_driver() {
-    local mesa_sha header_version output_dir archive suffix pretty
+    local mesa_sha header_version output_dir archive suffix pretty lib_name
     mesa_sha="$(git rev-parse HEAD)"
     header_version="$(awk '$2 == "VK_HEADER_VERSION" {print $3}' include/vulkan/vulkan_core.h)"
     [[ "$header_version" =~ ^[0-9]+$ ]] || die "VK_HEADER_VERSION inválido"
     output_dir="$INSTALL_DIR/lib"
     case "$VARIANT" in
-        a7xx)         suffix="A7xx";         pretty="A7xx" ;;
-        a7xx-oneui)   suffix="A7xx-OneUI";   pretty="A7xx OneUI" ;;
-        a8xx)         suffix="A8xx";         pretty="A8xx" ;;
-        a8xx-patched) suffix="A8xx-Patched"; pretty="A8xx Patched" ;;
-        unified)      suffix="Unified";      pretty="Unified" ;;
+        a7xx)         suffix="A7xx";         pretty="A7xx";         lib_name="vulkan.ad07xx.so" ;;
+        a7xx-oneui)   suffix="A7xx-OneUI";   pretty="A7xx OneUI";   lib_name="vulkan.ad07xx.so" ;;
+        a8xx)         suffix="A8xx";         pretty="A8xx";         lib_name="vulkan.ad08xx.so" ;;
+        a8xx-patched) suffix="A8xx-Patched"; pretty="A8xx Patched"; lib_name="vulkan.ad08xx.so" ;;
+        unified)      suffix="Unified";      pretty="Unified";      lib_name="vulkan.clarust.so" ;;
     esac
-    archive="$WORKDIR/Turnip_v27.0.0-R3_${suffix}.zip"
+    archive="$WORKDIR/Clarust-1.0_${suffix}.zip"
 
-    python3 - "$mesa_sha" "$header_version" "$MIN_API" "$output_dir/meta.json" "$pretty" <<'PYMETA'
+    cp "$output_dir/libvulkan_freedreno.so" "$output_dir/$lib_name"
+
+    python3 - "$mesa_sha" "$header_version" "$MIN_API" "$output_dir/meta.json" "$pretty" "$lib_name" <<'PYMETA'
 import json
 import sys
 from pathlib import Path
 
-commit, header_version, min_api, output, pretty = sys.argv[1:]
+commit, header_version, min_api, output, pretty, lib_name = sys.argv[1:]
 meta = {
     "schemaVersion": 1,
-    "name": f"Turnip v27.0.0-R3 {pretty}",
+    "name": f"Clarust-1.0 {pretty}",
     "description": f"Mesa {commit}",
     "author": "StevenMXZ",
-    "packageVersion": "R2",
+    "packageVersion": "1.0",
     "vendor": "Mesa",
     "driverVersion": f"Vulkan 1.4.{header_version}",
     "minApi": int(min_api),
-    "libraryName": "libvulkan_freedreno.so",
+    "libraryName": lib_name,
 }
 Path(output).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 PYMETA
 
     rm -f "$archive"
-    (cd "$output_dir" && zip -9 -q "$archive" libvulkan_freedreno.so meta.json)
+    (cd "$output_dir" && zip -9 -q "$archive" "$lib_name" meta.json)
     unzip -tq "$archive"
     log "Gerado: $archive"
 }

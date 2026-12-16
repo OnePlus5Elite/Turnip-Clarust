@@ -268,7 +268,7 @@ tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
                   struct tu_cs *cs,
                   bool cc_conditional)
 {"#;
-    replace_once(path, old, new, "added A8xx color-mask LRZ workaround helper");
+    if !replace_once_warn(path, old, new, "added A8xx color-mask LRZ workaround helper") { return; }
 
     let old2 = r#"   tu6_emit_event_write<CHIP>(cmd, cs, FD_LRZ_DEPTH_VIEW);
    tu6_emit_lrz<CHIP>(cmd, cs, tiling);

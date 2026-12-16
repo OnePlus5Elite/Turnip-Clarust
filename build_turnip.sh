@@ -267,12 +267,12 @@ package_driver() {
     local pkg_dir="$WORKDIR/package"
     rm -rf "$pkg_dir"
     mkdir -p "$pkg_dir"
-    # Rust shim is the Vulkan ICD entrypoint loaded by Winlator; it dlopens the real Turnip.
+    # Keep Turnip as the loader-facing library. The Rust shim is included as an
+    # optional extra for experiments but is not used as the Winlator entrypoint yet
+    # (some forks parse wrapper env/driver config and crash on unknown entry ABI).
+    cp "$output_dir/libvulkan_freedreno.so" "$pkg_dir/$lib_name"
     if [ -f "$output_dir/libvulkan_clarust.so" ]; then
-        cp "$output_dir/libvulkan_clarust.so" "$pkg_dir/$lib_name"
-        cp "$output_dir/libvulkan_freedreno.so" "$pkg_dir/libvulkan_freedreno.so"
-    else
-        cp "$output_dir/libvulkan_freedreno.so" "$pkg_dir/$lib_name"
+        cp "$output_dir/libvulkan_clarust.so" "$pkg_dir/libvulkan_clarust.so"
     fi
 
     python3 - "$mesa_sha" "$header_version" "$MIN_API" "$pkg_dir/meta.json" "$pretty" "$lib_name" <<'PYMETA'
@@ -284,9 +284,9 @@ commit, header_version, min_api, output, pretty, lib_name = sys.argv[1:]
 meta = {
     "schemaVersion": 1,
     "name": f"Clarust-1.0 {pretty}",
-    "description": f"Clarust Rust ICD shim + Mesa {commit}",
+    "description": f"Mesa Turnip {commit} (+ Clarust Rust shim)",
     "author": "StevenMXZ",
-    "packageVersion": "1.0",
+    "packageVersion": "1",
     "vendor": "Mesa",
     "driverVersion": f"Vulkan 1.4.{header_version}",
     "minApi": int(min_api),

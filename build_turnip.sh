@@ -17,15 +17,25 @@ VARIANT="${VARIANT:-a7xx}"
 log() { echo -e "${green}$*${nocolor}"; }
 die() { echo -e "${red}$*${nocolor}" >&2; exit 1; }
 
+PATCHER=""
+
 check_deps() {
     case "$VARIANT" in
         a7xx|a7xx-oneui|a8xx|a8xx-patched|unified) ;;
         *) die "VARIANT inválido: $VARIANT (use a7xx, a7xx-oneui, a8xx, a8xx-patched ou unified)" ;;
     esac
-    local deps="git meson ninja unzip curl flex bison zip glslangValidator python3"
+    local deps="git meson ninja unzip curl flex bison zip glslangValidator python3 cargo"
     for dep in $deps; do
         command -v "$dep" >/dev/null 2>&1 || die "Falta a dependência: $dep"
     done
+}
+
+build_patcher() {
+    log "Compilando clarust-patcher (Rust)..."
+    (cd "$REPO_ROOT/clarust-patcher" && cargo build --release)
+    PATCHER="$REPO_ROOT/clarust-patcher/target/release/clarust-patcher"
+    [ -x "$PATCHER" ] || die "clarust-patcher não foi compilado"
+    export CLARUST_REPO_ROOT="$REPO_ROOT"
 }
 
 prepare_workdir() {
@@ -59,11 +69,9 @@ apply_patch() {
 }
 
 apply_android_infra() {
-    local script
-    for script in android/fix_gralloc_flushall.py android/add_aimapper_gralloc.py \
-                  android/add_ubwc_swapchain_usage.py; do
-        python3 -B "$REPO_ROOT/patches/$script"
-    done
+    CLARUST_REPO_ROOT="$REPO_ROOT" "$PATCHER" fix_gralloc_flushall
+    CLARUST_REPO_ROOT="$REPO_ROOT" "$PATCHER" add_aimapper_gralloc
+    CLARUST_REPO_ROOT="$REPO_ROOT" "$PATCHER" add_ubwc_swapchain_usage
 
     grep -Fq 'U_GRALLOC_TYPE_AIMAPPER' src/util/u_gralloc/u_gralloc.h
     grep -Fq 'vk_memory_budget_used(physical_device->memory_budget, 0)' src/freedreno/vulkan/tu_device.cc
@@ -85,12 +93,11 @@ apply_a7xx_patches() {
 
 # $1 = "patched" adds the mesh shader / compute emulation series
 apply_a8xx_patches() {
-    local script patch_file
+    local patch_file
 
     apply_patch a8xx/0001-device-compatibility.patch
-    for script in a8xx/apply_a8xx_gpus.py a8xx/a8xx_gpu_ids.py; do
-        python3 -B "$REPO_ROOT/patches/$script"
-    done
+    "$PATCHER" apply_a8xx_gpus
+    "$PATCHER" a8xx_gpu_ids
 
     if [ "${1:-}" = "patched" ]; then
         for patch_file in "$REPO_ROOT"/patches/a8xx/mesh-and-compute/*.patch; do
@@ -99,11 +106,10 @@ apply_a8xx_patches() {
         apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
     fi
 
-    python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"
-    for script in a8xx/apply_a8xx_cat4_rpt.py a8xx/a8xx_resolve_cr_cntl.py \
-                  a8xx/a8xx_lrz_color_mask.py; do
-        python3 -B "$REPO_ROOT/patches/$script"
-    done
+    "$PATCHER" restore_gen8_profiles
+    "$PATCHER" apply_a8xx_cat4_rpt
+    "$PATCHER" a8xx_resolve_cr_cntl
+    "$PATCHER" a8xx_lrz_color_mask
 
     grep -Fq 'name="Adreno (TM) 825"' src/freedreno/common/freedreno_devices.py
     grep -Fq '0x44041430' src/freedreno/common/freedreno_devices.py
@@ -130,7 +136,7 @@ apply_variant_patches() {
         unified)
             apply_extra_common_patches
             apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
-            python3 -B "$REPO_ROOT/patches/a7xx/apply_a7xx_gen1_quirks.py"
+            "$PATCHER" apply_a7xx_gen1_quirks
             apply_a8xx_patches patched
             ;;
     esac
@@ -275,25 +281,19 @@ package_driver() {
         cp "$output_dir/libvulkan_clarust.so" "$pkg_dir/libvulkan_clarust.so"
     fi
 
-    python3 - "$mesa_sha" "$header_version" "$MIN_API" "$pkg_dir/meta.json" "$pretty" "$lib_name" <<'PYMETA'
-import json
-import sys
-from pathlib import Path
-
-commit, header_version, min_api, output, pretty, lib_name = sys.argv[1:]
-meta = {
-    "schemaVersion": 1,
-    "name": f"Clarust-1.0 {pretty}",
-    "description": f"Mesa Turnip {commit} (+ Clarust Rust shim)",
-    "author": "StevenMXZ",
-    "packageVersion": "1",
-    "vendor": "Mesa",
-    "driverVersion": f"Vulkan 1.4.{header_version}",
-    "minApi": int(min_api),
-    "libraryName": lib_name,
+    cat > "$pkg_dir/meta.json" <<META
+{
+  "schemaVersion": 1,
+  "name": "Clarust-1.0 ${pretty}",
+  "description": "Mesa Turnip ${mesa_sha} (+ Clarust Rust shim)",
+  "author": "StevenMXZ",
+  "packageVersion": "1",
+  "vendor": "Mesa",
+  "driverVersion": "Vulkan 1.4.${header_version}",
+  "minApi": ${MIN_API},
+  "libraryName": "${lib_name}"
 }
-Path(output).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-PYMETA
+META
 
     rm -f "$archive"
     local files=("$lib_name" meta.json)
@@ -305,6 +305,7 @@ PYMETA
 
 main() {
     check_deps
+    build_patcher
     prepare_workdir
     cd "$WORKDIR/mesa"
 

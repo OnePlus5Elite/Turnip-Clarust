@@ -1,0 +1,1215 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn die(msg: impl std::fmt::Display) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(1);
+}
+
+fn read(path: &str) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| die(format!("{path}: {e}")))
+}
+
+fn write(path: &str, content: &str) {
+    fs::write(path, content).unwrap_or_else(|e| die(format!("{path}: {e}")))
+}
+
+fn exists(path: &str) -> bool {
+    Path::new(path).exists()
+}
+
+fn replace_once(path: &str, old: &str, new: &str, what: &str) -> bool {
+    let mut text = read(path);
+    if text.contains(new) {
+        println!("{path}: {what} already present upstream");
+        return false;
+    }
+    if !text.contains(old) {
+        die(format!("{path}: anchor missing for {what}"));
+    }
+    text = text.replacen(old, new, 1);
+    write(path, &text);
+    println!("{path}: {what}");
+    true
+}
+
+fn replace_once_soft(path: &str, old: &str, new: &str, what: &str) -> bool {
+    if !exists(path) {
+        eprintln!("  WARNING: {path} missing - skipping {what}");
+        return false;
+    }
+    let mut text = read(path);
+    if text.contains(new) {
+        println!("  {path}: {what} already applied");
+        return false;
+    }
+    if !text.contains(old) {
+        eprintln!("  WARNING: {path}: anchor absent for {what} - upstream refactored? skipping");
+        return false;
+    }
+    text = text.replacen(old, new, 1);
+    write(path, &text);
+    println!("  {path}: {what} applied");
+    true
+}
+
+fn cmd_mesa_edit(args: &[String]) {
+    if args.len() != 4 {
+        die("mesa_edit usage: mesa_edit <path> <old> <new> <what>");
+    }
+    replace_once(&args[0], &args[1], &args[2], &args[3]);
+}
+
+fn cmd_a8xx_gpu_ids() {
+    let path = "src/freedreno/common/freedreno_devices.py";
+    let mut text = read(path);
+    let mut changed = false;
+
+    let _put_ids = |text: &mut String, changed: &mut bool, anchor_ids: &[&str], wanted: &[(&str, &str)], desc: &str| {
+        let mut found_idx: Option<usize> = None;
+        for cand in anchor_ids {
+            let needle = format!("GPUId(chip_id={}", cand);
+            if let Some(i) = text.find(&needle) {
+                // find line end
+                let line_end = text[i..].find('\n').map(|x| i + x).unwrap_or(text.len());
+                found_idx = Some(line_end);
+                break;
+            }
+            let needle2 = format!("GPUId(chip_id={}", cand.to_lowercase());
+            if let Some(i) = text.to_lowercase().find(&needle2.to_lowercase()) {
+                 let line_end = text[i..].find('\n').map(|x| i + x).unwrap_or(text.len());
+                 found_idx = Some(line_end);
+                 break;
+            }
+        }
+        let found = found_idx.unwrap_or_else(|| die(format!("{path}: cannot locate {desc} group; upstream layout changed")));
+        let start = text[..found].rfind("add_gpus([").unwrap_or_else(|| die(format!("{path}: cannot locate boundaries of {desc} group")));
+        let stop_rel = text[found..].find("], A6xxGPUInfo(").unwrap_or_else(|| die(format!("{path}: cannot locate boundaries of {desc} group")));
+        let stop = found + stop_rel;
+        let mut additions = String::new();
+        for (chip_id, name) in wanted {
+            let needle = format!("GPUId(chip_id={}", chip_id);
+            let needle_l = needle.to_lowercase();
+            if text.to_lowercase().contains(&needle_l) {
+                println!("{path}: {chip_id} already present");
+            } else {
+                additions.push_str(&format!("        GPUId(chip_id={chip_id}, name=\"Adreno (TM) {name}\"), # KGSL\n"));
+            }
+        }
+        if !additions.is_empty() {
+            text.insert_str(stop, &additions);
+            *changed = true;
+            let names: Vec<String> = wanted.iter().map(|x| x.0.to_string()).collect();
+            println!("{path}: added {desc} IDs {}", names.join(", "));
+        }
+        let _ = start;
+    };
+
+    // A810/A812
+    {
+        let mut found_idx=None;
+        for cand in ["0xffff44010000","0x44010000"] {
+            let needle=format!("GPUId(chip_id={cand}");
+            if let Some(i)=text.find(&needle){ found_idx=Some(i); break; }
+        }
+        let found = found_idx.unwrap_or_else(|| die(format!("{path}: cannot locate A810/A812 group; upstream layout changed")));
+        let start = text[..found].rfind("add_gpus([").unwrap_or_else(|| die(format!("{path}: cannot locate boundaries of A810/A812 group")));
+        let stop_rel = text[found..].find("], A6xxGPUInfo(").unwrap_or_else(|| die(format!("{path}: cannot locate boundaries of A810/A812 group")));
+        let stop = found + stop_rel;
+        let mut additions = String::new();
+        for (chip_id, name) in [("0x44010000","810"),("0xffff44010200","812"),("0x44010200","812")] {
+            let needle = format!("GPUId(chip_id={}", chip_id.to_lowercase());
+            if text.to_lowercase().contains(&needle) { println!("{path}: {chip_id} already present"); }
+            else { additions.push_str(&format!("        GPUId(chip_id={chip_id}, name=\"Adreno (TM) {name}\"), # KGSL\n")); }
+        }
+        if !additions.is_empty() { text.insert_str(stop, &additions); changed=true; println!("{path}: added A810/A812 IDs 0x44010000, 0xffff44010200, 0x44010200"); }
+        let _=start;
+    }
+    // A829
+    {
+        let mut found_idx=None;
+        for cand in ["0x44030a20","0x44030a00","0xffff44030a00"] {
+            let needle=format!("GPUId(chip_id={cand}");
+            if let Some(i)=text.to_lowercase().find(&needle.to_lowercase()){ found_idx=Some(i); break; }
+        }
+        let found = found_idx.unwrap_or_else(|| die(format!("{path}: cannot locate A829 group; upstream layout changed")));
+        let stop_rel = text[found..].find("], A6xxGPUInfo(").unwrap_or_else(|| die(format!("{path}: cannot locate boundaries of A829 group")));
+        let stop = found + stop_rel;
+        let mut additions = String::new();
+        for (chip_id, name) in [("0x44030A00","829"),("0xffff44030A00","829")] {
+            let needle = format!("GPUId(chip_id={}", chip_id.to_lowercase());
+            if text.to_lowercase().contains(&needle) { println!("{path}: {chip_id} already present"); }
+            else { additions.push_str(&format!("        GPUId(chip_id={chip_id}, name=\"Adreno (TM) {name}\"), # KGSL\n")); }
+        }
+        if !additions.is_empty() { text.insert_str(stop, &additions); changed=true; println!("{path}: added A829 IDs 0x44030A00, 0xffff44030A00"); }
+    }
+    // 3-slice A840
+    {
+        let mut found_idx=None;
+        for cand in ["0xffff44050A31","0x44050A31"] {
+            let needle=format!("GPUId(chip_id={cand}");
+            if let Some(i)=text.to_lowercase().find(&needle.to_lowercase()){ found_idx=Some(i); break; }
+        }
+        let found = found_idx.unwrap_or_else(|| die(format!("{path}: cannot locate 3-slice A840 group; upstream layout changed")));
+        let stop_rel = text[found..].find("], A6xxGPUInfo(").unwrap_or_else(|| die(format!("{path}: cannot locate boundaries of 3-slice A840 group")));
+        let stop = found + stop_rel;
+        let mut additions = String::new();
+        for (chip_id, name) in [("0x44041430","845"),("0x44051431","850")] {
+            let needle = format!("GPUId(chip_id={}", chip_id.to_lowercase());
+            if text.to_lowercase().contains(&needle) { println!("{path}: {chip_id} already present"); }
+            else { additions.push_str(&format!("        GPUId(chip_id={chip_id}, name=\"Adreno (TM) {name}\"), # KGSL\n")); }
+        }
+        if !additions.is_empty() { text.insert_str(stop, &additions); changed=true; println!("{path}: added 3-slice A840 IDs 0x44041430, 0x44051431"); }
+    }
+
+    if changed { write(path, &text); }
+}
+
+fn cmd_a8xx_lrz_color_mask() {
+    let path = "src/freedreno/vulkan/tu_cmd_buffer.cc";
+    let old = r#"      if ((rp->has_zs_self_dep || rp->sysmem_single_prim_mode) && !is_ccu_flush)
+         tu_emit_cache_flush_ccu(cmd, cs, CCU_GMEM_COLOR | CCU_GMEM_DEPTH);
+      else
+         tu_emit_cache_flush_ccu(cmd, cs, CCU_GMEM_COLOR | CCU_DEPTH);
+
+      tu6_emit_flushes<CHIP>(cmd, cs, seqno);
+   }
+}
+
+/**
+ * We are about to do one of:
+ * - sysmem attachment resolve
+ * - sysmem -> gmem transition blit
+ * - sysmem attachment clear
+ * so we need to "resolve" sysmem mode GMEM/CCU written to main memory if any of
+ * these writes happened.
+ */
+static void
+tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
+                  struct tu_cs *cs,
+                  bool cc_conditional)
+{"#;
+    let new = r#"      if ((rp->has_zs_self_dep || rp->sysmem_single_prim_mode) && !is_ccu_flush)
+         tu_emit_cache_flush_ccu(cmd, cs, CCU_GMEM_COLOR | CCU_GMEM_DEPTH);
+      else
+         tu_emit_cache_flush_ccu(cmd, cs, CCU_GMEM_COLOR | CCU_DEPTH);
+
+      tu6_emit_flushes<CHIP>(cmd, cs, seqno);
+   }
+}
+
+static bool
+tu6_a8xx_color_mask_needs_lrz_workaround(const struct tu_cmd_buffer *cmd)
+{
+   /* MR !43301 fallback for A8xx: when all RT color channels are masked,
+    * normal LRZ direction tracking can mis-evaluate. Keep depth writes
+    * but force conservative LRZ state at those points.
+    */
+   if (CHIP != A8XX)
+      return false;
+
+   const struct tu_render_pass *rp = cmd->state.pass;
+   const struct tu_subpass *subpass = cmd->state.subpass;
+
+   if (!rp || !subpass)
+      return false;
+
+   if (subpass->depth_stencil_attachment == VK_ATTACHMENT_UNUSED)
+      return false;
+
+   if (subpass->color_count == 0)
+      return false;
+
+   const uint8_t *color_formats = rp->a8xx_color_formats[subpass->index];
+
+   for (uint32_t i = 0; i < subpass->color_count; i++) {
+      if (color_formats[i] == A8XX_FMT_NONE)
+         continue;
+
+      if (cmd->state.rb_mrt_control[i] & A8XX_RB_MRT_CONTROL_0_COMPONENT_ENABLE__MASK)
+         return false;
+   }
+
+   return true;
+}
+
+/**
+ * We are about to do one of:
+ * - sysmem attachment resolve
+ * - sysmem -> gmem transition blit
+ * - sysmem attachment clear
+ * so we need to "resolve" sysmem mode GMEM/CCU written to main memory if any of
+ * these writes happened.
+ */
+static void
+tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
+                  struct tu_cs *cs,
+                  bool cc_conditional)
+{"#;
+    replace_once(path, old, new, "added A8xx color-mask LRZ workaround helper");
+
+    let old2 = r#"   tu6_emit_event_write<CHIP>(cmd, cs, FD_LRZ_DEPTH_VIEW);
+   tu6_emit_lrz<CHIP>(cmd, cs, tiling);
+}
+
+template <chip CHIP>
+static void
+tu6_disable_lrz_via_depth_view(struct tu_cmd_buffer *cmd,
+                               struct tu_cs *cs)
+{
+   /* Note: if we disable LRZ here, then LRZ is reapplied by
+    * tu6_emit_lrz() and tu6_disable_lrz_via_depth_view() at each
+    * RB_DEPTH_CNTL emission.  So it is a useless and even harmful
+    * in case of self-dependencies.
+    */
+   if (cmd->state.pass->has_zs_self_dep)
+      return;
+
+   cmd->state.dirty |= TU_CMD_DIRTY_LRZ;
+   cmd->state.lrz.valid = false;
+
+   tu6_emit_event_write<CHIP>(cmd, cs, FD_LRZ_DEPTH_VIEW);
+
+   /* Make sure that the disable takes effect if a draw follows. */
+   cmd->state.dirty |= TU_CMD_DIRTY_LRZ;
+}"#;
+    let new2 = r#"   tu6_emit_event_write<CHIP>(cmd, cs, FD_LRZ_DEPTH_VIEW);
+   tu6_emit_lrz<CHIP>(cmd, cs, tiling);
+}
+
+template <chip CHIP>
+static void
+tu6_a8xx_apply_lrz_color_mask_workaround(struct tu_cmd_buffer *cmd,
+                                          struct tu_cs *cs)
+{
+   if (CHIP != A8XX)
+      return;
+
+   if (!tu6_a8xx_color_mask_needs_lrz_workaround(cmd))
+      return;
+
+   cmd->state.lrz.valid = true;
+   cmd->state.lrz.prev_direction = TU_LRZ_UNKNOWN;
+
+   tu_cs_emit_pkt4(cs, REG_A6XX_GRAS_LRZ_CNTL, 1);
+   tu_cs_emit(cs, cmd->state.lrz.gras_lrz_cntl | A6XX_GRAS_LRZ_CNTL_FORCE_ON);
+
+   tu_cs_emit_pkt4(cs, REG_A6XX_RB_LRZ_CNTL, 1);
+   tu_cs_emit(cs, cmd->state.lrz.rb_lrz_cntl | A6XX_RB_LRZ_CNTL_FORCE_ON);
+}
+
+template <chip CHIP>
+static void
+tu6_disable_lrz_via_depth_view(struct tu_cmd_buffer *cmd,
+                               struct tu_cs *cs)
+{
+   /* Note: if we disable LRZ here, then LRZ is reapplied by
+    * tu6_emit_lrz() and tu6_disable_lrz_via_depth_view() at each
+    * RB_DEPTH_CNTL emission.  So it is a useless and even harmful
+    * in case of self-dependencies.
+    */
+   if (cmd->state.pass->has_zs_self_dep)
+      return;
+
+   cmd->state.dirty |= TU_CMD_DIRTY_LRZ;
+   cmd->state.lrz.valid = false;
+
+   tu6_emit_event_write<CHIP>(cmd, cs, FD_LRZ_DEPTH_VIEW);
+
+   /* Make sure that the disable takes effect if a draw follows. */
+   cmd->state.dirty |= TU_CMD_DIRTY_LRZ;
+}"#;
+    replace_once(path, old2, new2, "added A8xx LRZ workaround emitter");
+
+    let old3 = r#"   tu6_disable_lrz_via_depth_view<CHIP>(cmd, cs);
+}"#;
+    let new3 = r#"   tu6_disable_lrz_via_depth_view<CHIP>(cmd, cs);
+   tu6_a8xx_apply_lrz_color_mask_workaround<CHIP>(cmd, cs);
+}"#;
+    // only first occurrence
+    replace_once(path, old3, new3, "hooked A8xx LRZ workaround into depth prepass");
+}
+
+fn cmd_a8xx_resolve_cr_cntl() {
+    let path = "src/freedreno/vulkan/tu_clear_blit.cc";
+    let old = r#"      tu_cs_emit_regs(cs, A7XX_SP_PS_2D_SRC_INFO(
+                             .color_format = fmt,
+                             .tile_mode = TILE6_LINEAR,
+                             .srgb = vk_format_is_srgb(src->vk_format),
+                             .samples = samples,
+                             .samples_average = !vk_format_is_int(src->vk_format) &&
+                                                !vk_format_is_depth_or_stencil(src->vk_format),
+                             .unk22 = 1,
+                             .unk24 = !vk_format_is_int(src->vk_format),
+                          ));
+      tu_cs_emit_regs(cs, A7XX_SP_PS_2D_SRC_SIZE(
+                             .width = src->vk.extent.width,
+                             .height = src->vk.extent.height,
+                             /* This is only used for 3D blits, but the driver sets it
+                              * to this for 2D blits too
+                              */
+                             .depth = 1,
+                          ));"#;
+    let new = r#"      tu_cs_emit_regs(cs, A7XX_SP_PS_2D_SRC_INFO(
+                             .color_format = fmt,
+                             .tile_mode = TILE6_LINEAR,
+                             .srgb = vk_format_is_srgb(src->vk_format),
+                             .samples = samples,
+                             .samples_average = !vk_format_is_int(src->vk_format) &&
+                                                !vk_format_is_depth_or_stencil(src->vk_format),
+                             .unk22 = 1,
+                             .unk24 = !vk_format_is_int(src->vk_format),
+                          ));
+      if (CHIP == A8XX) {
+         /* A8xx blit/resolve path needs A8XX_GRAS_2D_RESOLVE_CNTL_* programmed.
+          * Upstream a7xx tuples do not encode this for linear 2D resolves.
+          * Mirrors turnip-build-tools a8xx blit fix for resolve path.
+          */
+         tu_cs_emit_regs(cs, A8XX_GRAS_2D_RESOLVE_CNTL_1(.color_format = fmt));
+         tu_cs_emit_regs(cs, A8XX_GRAS_2D_RESOLVE_CNTL_2());
+         tu_cs_emit_regs(cs, A8XX_RB_2D_RESOLVE_CNTL_1(.color_format = fmt));
+         tu_cs_emit_regs(cs, A8XX_RB_2D_RESOLVE_CNTL_2());
+      }
+      tu_cs_emit_regs(cs, A7XX_SP_PS_2D_SRC_SIZE(
+                             .width = src->vk.extent.width,
+                             .height = src->vk.extent.height,
+                             /* This is only used for 3D blits, but the driver sets it
+                              * to this for 2D blits too
+                              */
+                             .depth = 1,
+                          ));"#;
+    replace_once(path, old, new, "added A8xx resolve CNTL for 2D blit path");
+}
+
+fn cmd_apply_a8xx_cat4_rpt() {
+    let path = "src/freedreno/ir3/ir3_compiler_nir.cc";
+    let old = r#"      if ((nir->info.stage == MESA_SHADER_TASK ||
+           nir->info.stage == MESA_SHADER_MESH) &&
+          !nir->info.cs.workgroup_size_variable &&
+          block->stage == MESA_SHADER_COMPUTE) {
+         block->local_size[0] = nir->info.workgroup_size[0];
+         block->local_size[1] = nir->info.workgroup_size[1];
+         block->local_size[2] = nir->info.workgroup_size[2];
+         block->local_size_variable = false;
+      }
+   }"#;
+    let new = r#"      if ((nir->info.stage == MESA_SHADER_TASK ||
+           nir->info.stage == MESA_SHADER_MESH) &&
+          !nir->info.cs.workgroup_size_variable &&
+          block->stage == MESA_SHADER_COMPUTE) {
+         block->local_size[0] = nir->info.workgroup_size[0];
+         block->local_size[1] = nir->info.workgroup_size[1];
+         block->local_size[2] = nir->info.workgroup_size[2];
+         block->local_size_variable = false;
+      }
+
+      /* A8xx: avoid switch-table (CAT4 absneg.gtot) lowering. */
+      if (compiler->gen >= 8)
+         NIR_PASS(_, nir, nir_lower_indirect_derefs, nir_var_function_temp, UINT32_MAX);
+   }"#;
+    replace_once(path, old, new, "added A8xx cat4/rpt IR3 lowering");
+}
+
+fn cmd_restore_gen8_profiles() {
+    let fd6 = "src/freedreno/common/fd6_gmem_cache.h";
+    let a8xx = "src/freedreno/common/a8xx_gmem_cache.h";
+    for p in [fd6, a8xx] { if !exists(p) { die(format!("Missing {p}")); } }
+
+    let mut text = read(fd6);
+    let replacement_a8xx = r#"__exclusive_cache_access
+static inline struct gmem_layout
+get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config,
+                bool gmem, uint32_t num_views, uint32_t gmem_alignw,
+                uint32_t gmem_alignh, bool has_zs, bool zs_double_buffer,
+                uint32_t *minx, uint32_t *miny, uint32_t width, uint32_t height)
+{
+   if (info->chip >= 8) {
+      return a8xx_get_gmem_layout(info, config, gmem, num_views,
+                                  gmem_alignw, gmem_alignh,
+                                  has_zs, zs_double_buffer,
+                                  minx, miny, width, height);
+   } else {
+      return a6xx_get_gmem_layout(info, config, gmem, num_views,
+                                  gmem_alignw, gmem_alignh,
+                                  has_zs, zs_double_buffer,
+                                  minx, miny, width, height);
+   }
+}"#;
+    let old_form = "static inline struct gmem_layout\nget_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config,";
+    if !text.contains(replacement_a8xx) {
+        // find the function and replace up to its closing brace by locating next function marker
+        if let Some(start) = text.find("__exclusive_cache_access\nstatic inline struct gmem_layout\nget_gmem_layout(") {
+            // find the end of this function (next __exclusive_cache_access or next static inline struct gmem_layout? no)
+            // Easier: replace known upstream A8xx-direct form
+            let old_direct = r#"__exclusive_cache_access
+static inline struct gmem_layout
+get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config,
+                bool gmem, uint32_t num_views, uint32_t gmem_alignw,
+                uint32_t gmem_alignh, bool has_zs, bool zs_double_buffer,
+                uint32_t *minx, uint32_t *miny, uint32_t width, uint32_t height)
+{
+   /* clang-format off */
+   if (info->chip >= 8) {
+      return a8xx_get_gmem_layout(info, config, gmem, num_views,
+                                  gmem_alignw, gmem_alignh,
+                                  has_zs, zs_double_buffer,
+                                  minx, miny, width, height);
+   } else {
+      return a6xx_get_gmem_layout(info, config, gmem, num_views,
+                                  gmem_alignw, gmem_alignh,
+                                  has_zs, zs_double_buffer,
+                                  minx, miny, width, height);
+   }
+   /* clang-format on */
+}"#;
+            if text.contains(old_direct) {
+                text = text.replacen(old_direct, replacement_a8xx, 1);
+                write(fd6, &text);
+                println!("{fd6}: restored chip >= 8 A8xx GMEM dispatch");
+            } else if text.contains(old_form) {
+                // generic fallback: find function bounds
+                let mut depth = 0i32;
+                let mut end = None;
+                let mut saw_open = false;
+                let bytes = text[start..].as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    if bytes[i] == b'{' { depth += 1; saw_open = true; }
+                    else if bytes[i] == b'}' { depth -= 1; if saw_open && depth == 0 { end = Some(start + i + 1); break; } }
+                    i += 1;
+                }
+                let end = end.unwrap_or_else(|| die(format!("{fd6}: cannot bound get_gmem_layout")));
+                text.replace_range(start..end, replacement_a8xx);
+                write(fd6, &text);
+                println!("{fd6}: restored chip >= 8 A8xx GMEM dispatch (generic)");
+            } else {
+                die(format!("{fd6}: anchor missing for GMEM dispatch"));
+            }
+        } else if text.contains(old_form) {
+            die(format!("{fd6}: unexpected get_gmem_layout layout"));
+        } else {
+            die(format!("{fd6}: anchor missing for GMEM dispatch"));
+        }
+    } else {
+        println!("{fd6}: chip >= 8 GMEM dispatch already present");
+    }
+
+    let mut a8 = read(a8xx);
+    let old_a8 = r#"      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
+      .per_ccu_depth_cache_size = 4 * 64 * 1024,
+      .per_ccu_color_cache_size = 128 * 1024,
+      .depth_gmem_stride = 128 * 256,
+      .gmem_fast_clear_size = 256,
+      .concurrent_resolves = true,
+   },
+};"#;
+    let new_a8 = r#"      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
+      .per_ccu_depth_cache_size = 4 * 64 * 1024,
+      .per_ccu_color_cache_size = 128 * 1024,
+      .depth_gmem_stride = 128 * 256,
+      .gmem_fast_clear_size = 256,
+      .concurrent_resolves = true,
+   },
+   {
+      .num_ccu = 4,
+      .gmem_stride = 512,
+      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
+      .per_ccu_depth_cache_size = 4 * 128 * 1024,
+      .per_ccu_color_cache_size = 128 * 1024,
+      .depth_gmem_stride = 128 * 256,
+      .gmem_fast_clear_size = 256,
+      .concurrent_resolves = true,
+   },
+   {
+      .num_ccu = 2,
+      .gmem_stride = 512,
+      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
+      .per_ccu_depth_cache_size = 4 * 64 * 1024,
+      .per_ccu_color_cache_size = 128 * 1024,
+      .depth_gmem_stride = 128 * 256,
+      .gmem_fast_clear_size = 256,
+      .concurrent_resolves = true,
+   },
+};"#;
+    if a8.contains(".num_ccu = 4,") && a8.contains(".num_ccu = 2,") && a8.contains("per_ccu_depth_cache_size = 4 * 128 * 1024") {
+        println!("{a8xx}: GMEM profiles already present");
+    } else if a8.contains(old_a8) {
+        a8 = a8.replacen(old_a8, new_a8, 1);
+        write(a8xx, &a8);
+        println!("{a8xx}: restored missing 2-CCU/4-CCU GMEM profiles");
+    } else {
+        die(format!("{a8xx}: anchor missing for GMEM profiles"));
+    }
+}
+
+fn cmd_fix_gralloc_flushall() {
+    let path = "src/util/u_gralloc/u_gralloc_fallback.c";
+    let mut content = read(path);
+    let old = r#"   uint32_t gmsm = ('g' << 24) | ('m' << 16) | ('s' << 8) | 'm';
+   if (hnd->handle->numInts >= 2 && hnd->handle->data[hnd->handle->numFds] == gmsm) {
+      /* This UBWC flag was introduced in a5xx. */
+      bool ubwc = hnd->handle->data[hnd->handle->numFds + 1] & 0x08000000;
+      out->modifier = ubwc ? DRM_FORMAT_MOD_QCOM_COMPRESSED : DRM_FORMAT_MOD_LINEAR;
+   }"#;
+    let new = r#"   /* UBWC flag detection - bypass legacy gmsm magic check for A8XX/A840.
+    * Newer Qualcomm gralloc no longer writes the 'gmsm' header.
+    * Without this fix, UBWC buffers are treated as linear -> horizontal lines.
+    */
+   /* This UBWC flag was introduced in a5xx. */
+   if (hnd->handle->numInts >= 2) {
+      bool ubwc = hnd->handle->data[hnd->handle->numFds + 1] & 0x08000000;
+      out->modifier = ubwc ? DRM_FORMAT_MOD_QCOM_COMPRESSED : DRM_FORMAT_MOD_LINEAR;
+   }"#;
+    if content.contains(new) {
+        println!("  {path}: bounds-checked UBWC detection already applied");
+    } else if content.contains(old) {
+        content = content.replacen(old, new, 1);
+        write(path, &content);
+        println!("  {path}: replaced legacy gmsm guard");
+    } else {
+        die(format!("FATAL: {path}: unknown UBWC detection layout (upstream changed?)"));
+    }
+    println!("fix_gralloc_flushall: done");
+}
+
+fn cmd_add_ubwc_swapchain_usage() {
+    let vk_android = "src/vulkan/runtime/vk_android.c";
+    let vk_phys_dev_h = "src/vulkan/runtime/vk_physical_device.h";
+    let tu_device = "src/freedreno/vulkan/tu_device.cc";
+
+    let anchor_ahb = r#"   ahb_usage_props =
+      vk_find_struct(props->pNext, ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
+   if (ahb_usage_props)
+      ahb_usage_props->androidHardwareBufferUsage = ahb_usage;"#;
+    let new_ahb = r#"   ahb_usage_props =
+      vk_find_struct(props->pNext, ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
+   if (ahb_usage_props) {
+      /* WN-Turnip: reaching here means the caller chained
+       * VkAndroidHardwareBufferUsageANDROID on the output, i.e. it is asking
+       * what to ALLOCATE with - the Android loader sizing up a swapchain
+       * buffer. Import-validation paths never chain it, so they keep the
+       * unmodified requirement and can still accept linear buffers.
+       *
+       * Skipped when CPU access is implied: gralloc cannot hand back a
+       * CPU-mappable compressed buffer. That guard also covers an explicit
+       * VK_IMAGE_COMPRESSION_DISABLED_EXT, which vk_image_info_to_ahb_usage()
+       * expresses by adding CPU_WRITE_RARELY.
+       */
+      uint64_t wn_ahb_usage = ahb_usage;
+
+      if (!(wn_ahb_usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
+                            AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK)))
+         wn_ahb_usage |= pdevice->ahb_vendor_usage_compressed;
+
+      ahb_usage_props->androidHardwareBufferUsage = wn_ahb_usage;
+   }"#;
+
+    let anchor_pdev = r#"   const struct vk_pipeline_cache_object_ops *const *pipeline_cache_import_ops;
+};"#;
+    let new_pdev = r#"   const struct vk_pipeline_cache_object_ops *const *pipeline_cache_import_ops;
+
+   /** Vendor AHardwareBuffer usage bit requesting a compressed allocation
+    *
+    * Meaningful only to the platform gralloc. Zero if the driver has none, in
+    * which case nothing is added to the usage handed to the Android loader.
+    */
+   uint64_t ahb_vendor_usage_compressed;
+};"#;
+
+    let anchor_tu = r#"   device->vk.supported_sync_types = device->sync_types;"#;
+    let new_tu = r#"   device->vk.supported_sync_types = device->sync_types;
+
+   /* Qualcomm gralloc reads this from AIDL BufferUsage's VENDOR_MASK (bits
+    * 28-31) as "allocate UBWC-compressed". Confirmed on a840: every buffer
+    * carrying it is reported compressed and is sized with a metadata plane.
+    */
+   if (device->info->chip == A8XX)
+      device->vk.ahb_vendor_usage_compressed = 0x10000000ull;"#;
+
+    let our_marker = "/** Vendor AHardwareBuffer usage bit requesting a compressed allocation";
+    let field_name = "ahb_vendor_usage_compressed";
+
+    if exists(vk_phys_dev_h) {
+        let pdev_h = read(vk_phys_dev_h);
+        if pdev_h.contains(field_name) && !pdev_h.contains(our_marker) {
+            println!("  upstream now provides its own vendor AHB usage field - anchor absent / upstream absorbed, skipping");
+            println!("add_ubwc_swapchain_usage: done");
+            return;
+        }
+    }
+
+    let mut failed = false;
+    let r1 = replace_once_soft(vk_android, anchor_ahb, new_ahb, "vendor UBWC bit on the AHB usage answer");
+    let r2 = replace_once_soft(vk_phys_dev_h, anchor_pdev, new_pdev, "vk_physical_device vendor-usage field");
+    let r3 = replace_once_soft(tu_device, anchor_tu, new_tu, "turnip sets the vendor usage bit");
+    // replace_once_soft already warns but doesn't fail hard; check required anchors
+    // if any of the files existed but anchor missing and not applied, treat as failure
+    for (path, _old, new_s, what) in [
+        (vk_android, anchor_ahb, new_ahb, "vendor UBWC bit on the AHB usage answer"),
+        (vk_phys_dev_h, anchor_pdev, new_pdev, "vk_physical_device vendor-usage field"),
+        (tu_device, anchor_tu, new_tu, "turnip sets the vendor usage bit"),
+    ] {
+        if exists(path) {
+            let c = read(path);
+            if !c.contains(new_s) { eprintln!("  FATAL: {path}: missing after edit for {what}"); failed = true; }
+        } else { failed = true; }
+    }
+    let _ = (r1,r2,r3);
+    if failed {
+        eprintln!("  FATAL: a required anchor was missing - the UBWC swapchain fix would silently not be in this build");
+        std::process::exit(1);
+    }
+    println!("add_ubwc_swapchain_usage: done");
+}
+
+fn copy_file(src: &Path, dst: &Path) {
+    if let Some(parent) = dst.parent() { fs::create_dir_all(parent).unwrap_or_else(|e| die(format!("mkdir {}: {e}", parent.display()))); }
+    fs::copy(src, dst).unwrap_or_else(|e| die(format!("copy {} -> {}: {e}", src.display(), dst.display())));
+}
+
+fn cmd_add_aimapper_gralloc() {
+    // expected to run from mesa source root; script location passed via env or arg? we'll use --repo-root
+    // but easier: look for patches source relative to current exe isn't reliable. Use CWD assumption: run from mesa root and pass repo root.
+    // We'll take repo root as arg via environment PATCHE REPO_ROOT or second arg.
+    let repo_root = std::env::var("CLARUST_REPO_ROOT").unwrap_or_else(|_| ".".to_string());
+    let src = PathBuf::from(&repo_root).join("patches/android/aimapper/u_gralloc_aimapper.c");
+    let gralloc_dir = Path::new("src/util/u_gralloc");
+    let dst = gralloc_dir.join("u_gralloc_aimapper.c");
+    let mut failed = false;
+
+    if !gralloc_dir.is_dir() {
+        eprintln!("  WARNING: {} missing - skipping source drop", gralloc_dir.display());
+        failed = true;
+    } else if dst.exists() {
+        println!("  {}: source already present", dst.display());
+    } else if !src.exists() {
+        eprintln!("  WARNING: {} missing - cannot add aimapper backend", src.display());
+        failed = true;
+    } else {
+        copy_file(&src, &dst);
+        println!("  {}: source installed", dst.display());
+    }
+
+    // meson.build
+    let meson = "src/util/meson.build";
+    let old = r#"if with_platform_android and get_option('platform-sdk-version') >= 26
+  files_mesa_util += files('u_gralloc/u_gralloc.c', 'u_gralloc/u_gralloc_fallback.c')
+  if dep_android_ui.found()
+    files_mesa_util += files('u_gralloc/u_gralloc_qcom.c')
+  elif dep_android_mapper4.found()
+    files_mesa_util += files('u_gralloc/u_gralloc_cros.c', 'u_gralloc/u_gralloc_cros_api.c')
+  endif
+  c_args_mesa_util += '-DUSE_IMAPPER=1'
+endif"#;
+    let new = r#"if with_platform_android and get_option('platform-sdk-version') >= 26
+  files_mesa_util += files('u_gralloc/u_gralloc.c', 'u_gralloc/u_gralloc_fallback.c')
+  if dep_android_ui.found()
+    files_mesa_util += files('u_gralloc/u_gralloc_qcom.c')
+  elif dep_android_mapper4.found()
+    files_mesa_util += files('u_gralloc/u_gralloc_cros.c', 'u_gralloc/u_gralloc_cros_api.c')
+  else
+    files_mesa_util += files('u_gralloc/u_gralloc_aimapper.c')
+  endif
+  c_args_mesa_util += '-DUSE_IMAPPER=1'
+endif"#;
+    if exists(meson) {
+        let t = read(meson);
+        if t.contains(new) { println!("  {meson}: aimapper build block already applied"); }
+        else if t.contains(old) { write(meson, &t.replacen(old, new, 1)); println!("  {meson}: aimapper build block applied"); }
+        else { eprintln!("  WARNING: {meson}: anchor absent for aimapper build block - upstream refactored? skipping"); failed = true; }
+    } else { eprintln!("  WARNING: {meson} missing - skipping aimapper build block"); }
+
+    // u_gralloc.h
+    let h = "src/util/u_gralloc/u_gralloc.h";
+    let old_h = r#"enum u_gralloc_type {
+   U_GRALLOC_TYPE_AUTO,
+   U_GRALLOC_TYPE_LIBDRM,
+   U_GRALLOC_TYPE_GRALLOC4,
+   U_GRALLOC_TYPE_CROS,
+   U_GRALLOC_TYPE_QCOM,
+   U_GRALLOC_TYPE_FALLBACK,
+};"#;
+    let new_h = r#"enum u_gralloc_type {
+   U_GRALLOC_TYPE_AUTO,
+   U_GRALLOC_TYPE_LIBDRM,
+   U_GRALLOC_TYPE_GRALLOC4,
+   U_GRALLOC_TYPE_CROS,
+   U_GRALLOC_TYPE_QCOM,
+   U_GRALLOC_TYPE_AIMAPPER,
+   U_GRALLOC_TYPE_FALLBACK,
+};"#;
+    if exists(h) {
+        let t = read(h);
+        if t.contains(new_h) { println!("  {h}: enum already applied"); }
+        else if t.contains(old_h) { write(h, &t.replacen(old_h, new_h, 1)); println!("  {h}: enum applied"); }
+        else { eprintln!("  WARNING: {h}: anchor absent for enum - upstream refactored? skipping"); failed = true; }
+    } else { eprintln!("  WARNING: {h} missing - skipping enum"); }
+
+    // u_gralloc.c
+    let c = "src/util/u_gralloc/u_gralloc.c";
+    let old_c = r#"   case U_GRALLOC_TYPE_QCOM:
+#ifdef USE_IMAPPER
+      gralloc = u_gralloc_qcom_create();
+#endif
+      break;
+   case U_GRALLOC_TYPE_FALLBACK:"#;
+    let new_c = r#"   case U_GRALLOC_TYPE_QCOM:
+#ifdef USE_IMAPPER
+      gralloc = u_gralloc_qcom_create();
+#endif
+      break;
+   case U_GRALLOC_TYPE_AIMAPPER:
+#ifdef USE_IMAPPER
+      gralloc = u_gralloc_aimapper_create();
+#endif
+      break;
+   case U_GRALLOC_TYPE_FALLBACK:"#;
+    if exists(c) {
+        let t = read(c);
+        if t.contains(new_c) { println!("  {c}: factory already applied"); }
+        else if t.contains(old_c) { write(c, &t.replacen(old_c, new_c, 1)); println!("  {c}: factory applied"); }
+        else { eprintln!("  WARNING: {c}: anchor absent for factory - upstream refactored? skipping"); failed = true; }
+    } else { eprintln!("  WARNING: {c} missing - skipping factory"); }
+
+    let old_c2 = r#"      case U_GRALLOC_TYPE_FALLBACK:
+         grallocs[num_grallocs] = u_gralloc_fallback_create();
+         break;
+      }
+      gralloc_types[num_grallocs] = type;"#;
+    let new_c2 = r#"      case U_GRALLOC_TYPE_FALLBACK:
+         grallocs[num_grallocs] = u_gralloc_fallback_create();
+         break;
+      case U_GRALLOC_TYPE_AIMAPPER:
+         grallocs[num_grallocs] = u_gralloc_aimapper_create();
+         break;
+      }
+      gralloc_types[num_grallocs] = type;"#;
+    if exists(c) {
+        let t = read(c);
+        if t.contains(new_c2) { println!("  {c}: fallback-list already applied"); }
+        else if t.contains(old_c2) { write(c, &t.replacen(old_c2, new_c2, 1)); println!("  {c}: fallback-list applied"); }
+        else { eprintln!("  WARNING: {c}: anchor absent for fallback-list - upstream refactored? skipping"); failed = true; }
+    }
+
+    // internal.h
+    let ih = "src/util/u_gralloc/u_gralloc_internal.h";
+    let old_ih = r#"struct u_gralloc *
+u_gralloc_cros_api_create(void);
+#else
+static inline struct u_gralloc *
+u_gralloc_qcom_create(void)
+{
+   return NULL;
+}
+static inline struct u_gralloc *
+u_gralloc_cros_api_create(void)
+{
+   return NULL;
+}
+#endif"#;
+    let new_ih = r#"struct u_gralloc *
+u_gralloc_cros_api_create(void);
+
+struct u_gralloc *
+u_gralloc_aimapper_create(void);
+#else
+static inline struct u_gralloc *
+u_gralloc_qcom_create(void)
+{
+   return NULL;
+}
+static inline struct u_gralloc *
+u_gralloc_cros_api_create(void)
+{
+   return NULL;
+}
+static inline struct u_gralloc *
+u_gralloc_aimapper_create(void)
+{
+   return NULL;
+}
+#endif"#;
+    if exists(ih) {
+        let t = read(ih);
+        if t.contains(new_ih) { println!("  {ih}: prototype already applied"); }
+        else if t.contains(old_ih) { write(ih, &t.replacen(old_ih, new_ih, 1)); println!("  {ih}: prototype applied"); }
+        else { eprintln!("  WARNING: {ih}: anchor absent for prototype - upstream refactored? skipping"); failed = true; }
+    } else { eprintln!("  WARNING: {ih} missing - skipping prototype"); }
+
+    if failed {
+        eprintln!("  FATAL: aimapper gralloc backend was NOT fully applied - the build would silently fall back to the broken fallback gralloc");
+        std::process::exit(1);
+    }
+    println!("add_aimapper_gralloc: done");
+}
+
+fn cmd_apply_a8xx_gpus() {
+    let devices = "src/freedreno/common/freedreno_devices.py";
+    let mut content = read(devices);
+    let mut changes: Vec<String> = Vec::new();
+
+    // A810
+    let a810_locate = "GPUId(chip_id=0xffff44010000";
+    let a810_old_gpuid = "       GPUId(chip_id=0xffff44010000, name=\"Adreno (TM) 810\"),\n";
+    let a810_new_gpuid = "       GPUId(chip_id=0x44010000, name=\"Adreno (TM) 810\"),\n       GPUId(chip_id=0xffff44010000, name=\"Adreno (TM) 810\"),\n";
+    let a810_old_props = "[a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1, a8xx_vpc_cache_sm, GPUProps(\n            # This is possibly also needed for a830 (and all of a8xx),\n            # move to a8xx_base if confirmed needed for a830.\n            has_fs_tex_prefetch = False,\n        )]";
+    let a810_new_props = "[a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1, a8xx_vpc_cache_sm, GPUProps(\n            # This is possibly also needed for a830 (and all of a8xx),\n            # move to a8xx_base if confirmed needed for a830.\n            has_fs_tex_prefetch = False,\n            disable_gmem = True,\n        )]";
+
+    if !content.contains(a810_locate) {
+        eprintln!("  WARNING: upstream A810 entry not found; skipping A810 modifications");
+    } else {
+        if !content.contains("GPUId(chip_id=0x44010000") {
+            if content.contains(a810_old_gpuid) {
+                content = content.replacen(a810_old_gpuid, a810_new_gpuid, 1);
+                changes.push("added speedbin chip_id 0x44010000 to A810 entry".into());
+            } else {
+                eprintln!("  WARNING: A810 GPUId anchor missed");
+            }
+        }
+        let a810_idx = content.find(a810_locate).unwrap();
+        let window_end = (a810_idx + 1200).min(content.len());
+        let window = &content[a810_idx..window_end];
+        if window.contains("disable_gmem = True,") {
+            println!("  A810 disable_gmem already present");
+        } else if content.contains(a810_old_props) {
+            content = content.replacen(a810_old_props, a810_new_props, 1);
+            changes.push("injected disable_gmem=True into A810 GPUProps".into());
+        } else {
+            eprintln!("  WARNING: A810 inline GPUProps anchor missed");
+        }
+    }
+
+    // A829
+    let a829_locate = "GPUId(chip_id=0x44030a20";
+    let a829_old_gpuid = "        GPUId(chip_id=0x44030a20, name=\"Adreno (TM) 829\"), # KGSL\n";
+    let a829_new_gpuid = "        GPUId(chip_id=0x44030A00, name=\"Adreno (TM) 829\"), # KGSL\n        GPUId(chip_id=0xffff44030A00, name=\"Adreno (TM) 829\"), # KGSL fallback\n        GPUId(chip_id=0x44030a20, name=\"Adreno (TM) 829\"), # KGSL\n";
+    let a829_old_props = "[a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen2, a8xx_vpc_cache_med,\n         GPUProps(\n            shading_rate_matches_vk = True,  # TODO confirm this\n         )]";
+    let a829_new_props = "[a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen2, a8xx_vpc_cache_med,\n         GPUProps(\n            shading_rate_matches_vk = True,  # TODO confirm this\n            disable_gmem = True,\n         )]";
+
+    if !content.contains(a829_locate) {
+        eprintln!("  WARNING: upstream A829 entry not found; skipping A829 modifications");
+    } else {
+        if !content.contains("GPUId(chip_id=0x44030A00") {
+            if content.contains(a829_old_gpuid) {
+                content = content.replacen(a829_old_gpuid, a829_new_gpuid, 1);
+                changes.push("added KGSL chip_ids 0x44030A00 / 0xffff44030A00 to A829 entry".into());
+            } else {
+                eprintln!("  WARNING: A829 GPUId anchor missed");
+            }
+        }
+        let a829_idx = content.find(a829_locate).unwrap();
+        let window_end = (a829_idx + 1200).min(content.len());
+        let window = &content[a829_idx..window_end];
+        if window.contains("disable_gmem = True,") {
+            println!("  A829 disable_gmem already present");
+        } else if content.contains(a829_old_props) {
+            content = content.replacen(a829_old_props, a829_new_props, 1);
+            changes.push("injected disable_gmem=True into A829 GPUProps".into());
+        } else {
+            eprintln!("  WARNING: A829 inline GPUProps anchor missed");
+        }
+    }
+
+    // A825
+    let a825_block = r#"
+
+add_gpus([
+        GPUId(chip_id=0x44030000, name="Adreno (TM) 825"), # KGSL
+        GPUId(chip_id=0xffff44030000, name="Adreno (TM) 825"),
+    ], A6xxGPUInfo(
+        CHIP.A8XX,
+        [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1, a8xx_vpc_cache_med],
+        gmem_size = 2432 * 1024,
+        num_ccu = 4,
+        num_slices = 2,
+        tile_align_w = 64,
+        tile_align_h = 32,
+        tile_max_w = 16384,
+        tile_max_h = 16384,
+        num_vsc_pipes = 32,
+        cs_shared_mem_size = 32 * 1024,
+        wave_granularity = 2,
+        fibers_per_sp = 64 * 2 * 32,
+        raw_magic_regs = a8xx_base_raw_magic_regs,
+    ))
+"#;
+    let has_825_0 = content.to_lowercase().contains("gpuid(chip_id=0x44030000");
+    let has_825_f = content.to_lowercase().contains("gpuid(chip_id=0xffff44030000");
+    if has_825_0 || has_825_f {
+        if has_825_0 && has_825_f {
+            println!("  A825 entry already present, skipping");
+        } else {
+            // add missing alias near the existing one
+            if has_825_0 && !has_825_f {
+                let needle = "GPUId(chip_id=0x44030000";
+                if let Some(pos) = content.find(needle) {
+                    let line_start = content[..pos].rfind('\n').map(|i| i+1).unwrap_or(0);
+                    let indent = &content[line_start..pos];
+                    let ins = format!("{indent}GPUId(chip_id=0xffff44030000, name=\"Adreno (TM) 825\"),\n");
+                    content.insert_str(line_start, &ins);
+                    changes.push("added missing A825 KGSL alias".into());
+                }
+            } else if has_825_f && !has_825_0 {
+                let needle = "GPUId(chip_id=0xffff44030000";
+                if let Some(pos) = content.find(needle) {
+                    let line_start = content[..pos].rfind('\n').map(|i| i+1).unwrap_or(0);
+                    let indent = &content[line_start..pos];
+                    let ins = format!("{indent}GPUId(chip_id=0x44030000, name=\"Adreno (TM) 825\"), # KGSL\n");
+                    content.insert_str(line_start, &ins);
+                    changes.push("added missing A825 KGSL alias".into());
+                }
+            }
+        }
+    } else if content.contains("name=\"FD825\"") || content.contains("name=\"Adreno (TM) 825\"") {
+        println!("  A825 entry already present, skipping");
+    } else {
+        let a810_idx = content.find(a810_locate);
+        if a810_idx.is_none() { eprintln!("  WARNING: cannot locate A810 anchor for A825 insertion"); }
+        else {
+            let a810_idx = a810_idx.unwrap();
+            let end_anchor = "        raw_magic_regs = a8xx_base_raw_magic_regs,\n    ))\n";
+            if let Some(rel) = content[a810_idx..].find(end_anchor) {
+                let insert_at = a810_idx + rel + end_anchor.len();
+                content.insert_str(insert_at, a825_block);
+                changes.push("inserted A825 entry after A810".into());
+            } else {
+                eprintln!("  WARNING: cannot locate A810 close-paren for A825 insertion");
+            }
+        }
+    }
+
+    if !changes.is_empty() {
+        write(devices, &content);
+        println!("  Applied {} change(s) to {devices}:", changes.len());
+        for c in &changes { println!("    + {c}"); }
+    } else {
+        println!("  No changes needed in {devices} (already patched or anchors absent)");
+    }
+    println!("apply_a8xx_gpus: done");
+}
+
+fn cmd_apply_a7xx_gen1_quirks() {
+    let path = "src/freedreno/common/freedreno_devices.py";
+    let mut content = read(path);
+
+    let a730_old = r#"add_gpus([
+        GPUId(730), # KGSL, no speedbin data
+        GPUId(chip_id=0x07030001, name="FD730"), # KGSL, no speedbin data
+        GPUId(chip_id=0xffff07030001, name="FD730"), # Default no-speedbin fallback
+    ], A6xxGPUInfo(
+        CHIP.A7XX,
+        [a7xx_base, a7xx_730, A6xxProps(gmem_vpc_attr_max = 131072,
+                                        sysmem_vpc_attr_max = 131072,
+                                        gmem_vpc_color_max = 131072,
+                                        sysmem_vpc_color_max = 131072,
+                                        gmem_vpc_depth_max = 131072,
+                                        sysmem_vpc_depth_max = 131072,
+                                        )],
+        num_ccu = 4,
+        tile_align_w = 96,
+        tile_align_h = 32,
+        num_vsc_pipes = 32,
+        cs_shared_mem_size = 32 * 1024,
+        wave_granularity = 2,
+        fibers_per_sp = 128 * 2 * 16,
+        threadsize_base = 16,
+        max_sets = 8,
+    ))"#;
+    let a730_new = r#"add_gpus([
+        GPUId(730), # KGSL, no speedbin data
+        GPUId(chip_id=0x07030001, name="FD730"), # KGSL, no speedbin data
+        GPUId(chip_id=0xffff07030001, name="FD730"), # Default no-speedbin fallback
+    ], A6xxGPUInfo(
+        CHIP.A7XX,
+        [a7xx_base, a7xx_730, A6xxProps(gmem_vpc_attr_max = 131072,
+                                        sysmem_vpc_attr_max = 131072,
+                                        gmem_vpc_color_max = 131072,
+                                        sysmem_vpc_color_max = 131072,
+                                        gmem_vpc_depth_max = 131072,
+                                        sysmem_vpc_depth_max = 131072,
+                                        )],
+        num_ccu = 4,
+        tile_align_w = 96,
+        tile_align_h = 32,
+        num_vsc_pipes = 32,
+        cs_shared_mem_size = 32 * 1024,
+        wave_granularity = 2,
+        fibers_per_sp = 128 * 2 * 16,
+        threadsize_base = 16,
+        max_sets = 8,
+        # Enable a6xx (gen1) linear filtering for YUV formats.  OneUI a7xx
+        # Gen1 (SM8550 / S23) fails some VK CTS image_layout subtests when
+        # the feature is left at the a7xx_base default (False).  a740 sets
+        # True (see that entry for rationale); gen1 follows the same path.
+        # Conservative: only the linear_filter flag is flipped.
+        supports_yuv_8_8_linear_filtering = True,
+    ))"#;
+
+    let a740_old = r#"a740_quirks = A6xxProps(
+        has_event_write_sample_count = False,
+        supports_double_threadsize = False,
+        # This is a HW workaround for a bug in HW. The bug was fixed in a750, but
+        # it looks like the workaround is also needed there.
+        storage_8bit = False,
+
+        # TODO: These are a workaround for a hang on A740. It is unclear what the
+        # corrent max is but 262144 is low enough to avoid hangs and high enough
+        # to not have a significant impact on perf.
+        gmem_vpc_attr_max = 262144,
+        sysmem_vpc_attr_max = 262144,
+        gmem_vpc_color_max = 262144,
+        sysmem_vpc_color_max = 262144,
+        gmem_vpc_depth_max = 262144,
+        sysmem_vpc_depth_max = 262144,
+
+        # A740 has a bug where it only copies the first value of a VPC-variant
+        # register. This means that all VPC-varaint registers will not work
+        # correctly. This covers:
+        # - UBWC texture mipmap levels (lowering is now unconditionally enabled
+        #   on a7xx for simplicity, so no prop for this)
+        # - The workaround for reading an array texture with a non-constant
+        #   index. Theoretically if the array stride is the same across miplevels
+        #   the bug won't show up, but I haven't been able to reproduce this with
+        #   our current lowering, so we have to fall back to the a6xx workaround
+        #   of UBO-based texconsts. This is done by simply not setting
+        #   has_vpc_attr_buf_dyn_texconst.
+        # - Sysmem per-primitive VPC varyings. We have to fall back to the a6xx
+        #   path for these. Note that this is a much smaller limit than
+        #   a6xx/GMEM where the limit is 0x2000. The blob seems to hit a similar
+        #   limit, as it also switches to the "a6xx path" at 0x800 varyings, but
+        #   there also seems to be a smaller limit, causing corruption with
+        #   dEQP-VK.pipeline.monolithic.multisample.storage_16bit.*.1_samples_*
+        #   tests for unknown reasons.
+        supports_sysmem_varying_storage = False,
+
+        # Blob uses 0x1c0 but that sometimes causes
+        # dEQP-VK.transform_feedback.primitives_generated_query.get.*_32bit
+        # to fail.
+        fs_must_have_non_zero_output_components = True,
+
+        # a740 can only access storage images/texel buffers through 64b
+        # descriptors (the 32b descriptors load 0's)
+        supports_64b_ssbo_atomics = True,
+
+        # HW bug workaround: fs_must_have_non_zero_output_components
+        # breaks vkCreateGraphicsPipelines() when frag shader
+        # discards all pixels. OneUI SM8550 (a740v3) is affected.
+        # See MR !39988 (Rob Clark / WN).
+        #
+        # Explicit here because v740_quirks inherits
+        # A6XX_PROPS, which predates this field on older
+        # Mesa bases.
+        ignore_all_frag_outputs_if_discards = True,
+
+        # a740 v3's UBWC fast-clear HW is broken (same class of issue as v750).
+        # OneUI ROM is conservative and bypasses GMEM via sysmem in practice;
+        # driver-level disable is the only reliable way to avoid UBWC corruption.
+        broken_ubwc_fast_clear = True,
+    )"#;
+    let a740_new = r#"a740_quirks = A6xxProps(
+        has_event_write_sample_count = False,
+        supports_double_threadsize = False,
+        # This is a HW workaround for a bug in HW. The bug was fixed in a750, but
+        # it looks like the workaround is also needed there.
+        storage_8bit = False,
+
+        # TODO: These are a workaround for a hang on A740. It is unclear what the
+        # corrent max is but 262144 is low enough to avoid hangs and high enough
+        # to not have a significant impact on perf.
+        gmem_vpc_attr_max = 262144,
+        sysmem_vpc_attr_max = 262144,
+        gmem_vpc_color_max = 262144,
+        sysmem_vpc_color_max = 262144,
+        gmem_vpc_depth_max = 262144,
+        sysmem_vpc_depth_max = 262144,
+
+        # A740 has a bug where it only copies the first value of a VPC-variant
+        # register. This means that all VPC-varaint registers will not work
+        # correctly. This covers:
+        # - UBWC texture mipmap levels (lowering is now unconditionally enabled
+        #   on a7xx for simplicity, so no prop for this)
+        # - The workaround for reading an array texture with a non-constant
+        #   index. Theoretically if the array stride is the same across miplevels
+        #   the bug won't show up, but I haven't been able to reproduce this with
+        #   our current lowering, so we have to fall back to the a6xx workaround
+        #   of UBO-based texconsts. This is done by simply not setting
+        #   has_vpc_attr_buf_dyn_texconst.
+        # - Sysmem per-primitive VPC varyings. We have to fall back to the a6xx
+        #   path for these. Note that this is a much smaller limit than
+        #   a6xx/GMEM where the limit is 0x2000. The blob seems to hit a similar
+        #   limit, as it also switches to the "a6xx path" at 0x800 varyings, but
+        #   there also seems to be a smaller limit, causing corruption with
+        #   dEQP-VK.pipeline.monolithic.multisample.storage_16bit.*.1_samples_*
+        #   tests for unknown reasons.
+        supports_sysmem_varying_storage = False,
+
+        # Blob uses 0x1c0 but that sometimes causes
+        # dEQP-VK.transform_feedback.primitives_generated_query.get.*_32bit
+        # to fail.
+        fs_must_have_non_zero_output_components = True,
+
+        # a740 can only access storage images/texel buffers through 64b
+        # descriptors (the 32b descriptors load 0's)
+        supports_64b_ssbo_atomics = True,
+
+        # HW bug workaround: fs_must_have_non_zero_output_components
+        # breaks vkCreateGraphicsPipelines() when frag shader
+        # discards all pixels. OneUI SM8550 (a740v3) is affected.
+        # See MR !39988 (Rob Clark / WN).
+        #
+        # Explicit here because v740_quirks inherits
+        # A6XX_PROPS, which predates this field on older
+        # Mesa bases.
+        ignore_all_frag_outputs_if_discards = True,
+
+        # a740 v3's UBWC fast-clear HW is broken (same class of issue as v750).
+        # OneUI ROM is conservative and bypasses GMEM via sysmem in practice;
+        # driver-level disable is the only reliable way to avoid UBWC corruption.
+        broken_ubwc_fast_clear = True,
+
+        # Gen1 (A7xx): Samsung OneUI 8 (SM8550) fails
+        # dEQP-VK.image.image_size.readonly_writeonly_*
+        # with the default a6xx_quirks value of True.
+        # The v750 / SM8650 (A7xx Gen2) keeps this True
+        # in its own quirks and is not affected.
+        vs_must_have_non_zero_output_components = False,
+    )"#;
+
+    let mut changed = false;
+    if content.contains(a730_new) { println!("  a730 quirk already applied"); }
+    else if content.contains(a730_old) { content = content.replacen(a730_old, a730_new, 1); changed = true; println!("  a730: supports_yuv_8_8_linear_filtering = True applied"); }
+    else { eprintln!("  WARNING: a730 anchor missing - upstream refactored? skipping"); }
+
+    if content.contains(a740_new) { println!("  a740 quirk already applied"); }
+    else if content.contains(a740_old) { content = content.replacen(a740_old, a740_new, 1); changed = true; println!("  a740: vs_must_have_non_zero_output_components = False applied"); }
+    else { eprintln!("  WARNING: a740 anchor missing - upstream refactored? skipping"); }
+
+    if changed { write(path, &content); }
+    println!("apply_a7xx_gen1_quirks: done");
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        eprintln!("usage: clarust-patcher <command> [args...]");
+        return ExitCode::from(2);
+    }
+    let cmd = args[1].clone();
+    let rest: Vec<String> = args.drain(2..).collect();
+    match cmd.as_str() {
+        "mesa_edit" => cmd_mesa_edit(&rest),
+        "a8xx_gpu_ids" => cmd_a8xx_gpu_ids(),
+        "a8xx_lrz_color_mask" => cmd_a8xx_lrz_color_mask(),
+        "a8xx_resolve_cr_cntl" => cmd_a8xx_resolve_cr_cntl(),
+        "apply_a8xx_cat4_rpt" => cmd_apply_a8xx_cat4_rpt(),
+        "restore_gen8_profiles" => cmd_restore_gen8_profiles(),
+        "apply_a8xx_gpus" => cmd_apply_a8xx_gpus(),
+        "apply_a7xx_gen1_quirks" => cmd_apply_a7xx_gen1_quirks(),
+        "fix_gralloc_flushall" => cmd_fix_gralloc_flushall(),
+        "add_ubwc_swapchain_usage" => cmd_add_ubwc_swapchain_usage(),
+        "add_aimapper_gralloc" => cmd_add_aimapper_gralloc(),
+        other => { eprintln!("unknown command: {other}"); return ExitCode::from(2); }
+    }
+    ExitCode::SUCCESS
+}

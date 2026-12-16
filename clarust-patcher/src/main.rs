@@ -669,9 +669,6 @@ fn copy_file(src: &Path, dst: &Path) {
 }
 
 fn cmd_add_aimapper_gralloc() {
-    // expected to run from mesa source root; script location passed via env or arg? we'll use --repo-root
-    // but easier: look for patches source relative to current exe isn't reliable. Use CWD assumption: run from mesa root and pass repo root.
-    // We'll take repo root as arg via environment PATCHE REPO_ROOT or second arg.
     let repo_root = std::env::var("CLARUST_REPO_ROOT").unwrap_or_else(|_| ".".to_string());
     let src = PathBuf::from(&repo_root).join("patches/android/aimapper/u_gralloc_aimapper.c");
     let gralloc_dir = Path::new("src/util/u_gralloc");
@@ -691,151 +688,127 @@ fn cmd_add_aimapper_gralloc() {
         println!("  {}: source installed", dst.display());
     }
 
-    // meson.build
-    let meson = "src/util/meson.build";
-    let old = r#"if with_platform_android and get_option('platform-sdk-version') >= 26
-  files_mesa_util += files('u_gralloc/u_gralloc.c', 'u_gralloc/u_gralloc_fallback.c')
-  if dep_android_ui.found()
-    files_mesa_util += files('u_gralloc/u_gralloc_qcom.c')
-  elif dep_android_mapper4.found()
-    files_mesa_util += files('u_gralloc/u_gralloc_cros.c', 'u_gralloc/u_gralloc_cros_api.c')
-  endif
-  c_args_mesa_util += '-DUSE_IMAPPER=1'
-endif"#;
-    let new = r#"if with_platform_android and get_option('platform-sdk-version') >= 26
-  files_mesa_util += files('u_gralloc/u_gralloc.c', 'u_gralloc/u_gralloc_fallback.c')
-  if dep_android_ui.found()
-    files_mesa_util += files('u_gralloc/u_gralloc_qcom.c')
-  elif dep_android_mapper4.found()
-    files_mesa_util += files('u_gralloc/u_gralloc_cros.c', 'u_gralloc/u_gralloc_cros_api.c')
-  else
-    files_mesa_util += files('u_gralloc/u_gralloc_aimapper.c')
-  endif
-  c_args_mesa_util += '-DUSE_IMAPPER=1'
-endif"#;
-    if exists(meson) {
-        let t = read(meson);
-        if t.contains(new) { println!("  {meson}: aimapper build block already applied"); }
-        else if t.contains(old) { write(meson, &t.replacen(old, new, 1)); println!("  {meson}: aimapper build block applied"); }
-        else { eprintln!("  WARNING: {meson}: anchor absent for aimapper build block - upstream refactored? skipping"); failed = true; }
-    } else { eprintln!("  WARNING: {meson} missing - skipping aimapper build block"); }
+    // meson: support both old (src/util/meson.build) and new (src/util/u_gralloc/meson.build) layouts
+    let meson_old = "src/util/meson.build";
+    let old_m = "if with_platform_android and get_option('platform-sdk-version') >= 26\n  files_mesa_util += files('u_gralloc/u_gralloc.c', 'u_gralloc/u_gralloc_fallback.c')\n  if dep_android_ui.found()\n    files_mesa_util += files('u_gralloc/u_gralloc_qcom.c')\n  elif dep_android_mapper4.found()\n    files_mesa_util += files('u_gralloc/u_gralloc_cros.c', 'u_gralloc/u_gralloc_cros_api.c')\n  endif\n  c_args_mesa_util += '-DUSE_IMAPPER=1'\nendif";
+    let new_m = "if with_platform_android and get_option('platform-sdk-version') >= 26\n  files_mesa_util += files('u_gralloc/u_gralloc.c', 'u_gralloc/u_gralloc_fallback.c')\n  if dep_android_ui.found()\n    files_mesa_util += files('u_gralloc/u_gralloc_qcom.c')\n  elif dep_android_mapper4.found()\n    files_mesa_util += files('u_gralloc/u_gralloc_cros.c', 'u_gralloc/u_gralloc_cros_api.c')\n  else\n    files_mesa_util += files('u_gralloc/u_gralloc_aimapper.c')\n  endif\n  c_args_mesa_util += '-DUSE_IMAPPER=1'\nendif";
+    let meson_new = "src/util/u_gralloc/meson.build";
+    let mut meson_handled = false;
+    if exists(meson_new) {
+        let t = read(meson_new);
+        let old_n = "  'u_gralloc_qcom.c',\n)";
+        let new_n = "  'u_gralloc_qcom.c',\n  'u_gralloc_aimapper.c',\n)";
+        if t.contains("'u_gralloc_aimapper.c'") {
+            println!("  {meson_new}: aimapper source already present");
+            meson_handled = true;
+        } else if t.contains(old_n) {
+            write(meson_new, &t.replacen(old_n, new_n, 1));
+            println!("  {meson_new}: aimapper source added");
+            meson_handled = true;
+        } else {
+            eprintln!("  WARNING: {meson_new}: anchor absent for aimapper source - upstream refactored? skipping");
+        }
+    }
+    if !meson_handled && exists(meson_old) {
+        let t = read(meson_old);
+        if t.contains(new_m) || t.contains("u_gralloc/u_gralloc_aimapper.c") {
+            println!("  {meson_old}: aimapper build block already applied");
+            meson_handled = true;
+        } else if t.contains(old_m) {
+            write(meson_old, &t.replacen(old_m, new_m, 1));
+            println!("  {meson_old}: aimapper build block applied");
+            meson_handled = true;
+        } else {
+            eprintln!("  WARNING: {meson_old}: anchor absent for aimapper build block - upstream refactored? skipping");
+        }
+    }
+    if !meson_handled { failed = true; }
 
-    // u_gralloc.h
+    // u_gralloc.h enum
     let h = "src/util/u_gralloc/u_gralloc.h";
-    let old_h = r#"enum u_gralloc_type {
-   U_GRALLOC_TYPE_AUTO,
-   U_GRALLOC_TYPE_LIBDRM,
-   U_GRALLOC_TYPE_GRALLOC4,
-   U_GRALLOC_TYPE_CROS,
-   U_GRALLOC_TYPE_QCOM,
-   U_GRALLOC_TYPE_FALLBACK,
-};"#;
-    let new_h = r#"enum u_gralloc_type {
-   U_GRALLOC_TYPE_AUTO,
-   U_GRALLOC_TYPE_LIBDRM,
-   U_GRALLOC_TYPE_GRALLOC4,
-   U_GRALLOC_TYPE_CROS,
-   U_GRALLOC_TYPE_QCOM,
-   U_GRALLOC_TYPE_AIMAPPER,
-   U_GRALLOC_TYPE_FALLBACK,
-};"#;
     if exists(h) {
         let t = read(h);
-        if t.contains(new_h) { println!("  {h}: enum already applied"); }
-        else if t.contains(old_h) { write(h, &t.replacen(old_h, new_h, 1)); println!("  {h}: enum applied"); }
-        else { eprintln!("  WARNING: {h}: anchor absent for enum - upstream refactored? skipping"); failed = true; }
-    } else { eprintln!("  WARNING: {h} missing - skipping enum"); }
-
-    // u_gralloc.c
-    let c = "src/util/u_gralloc/u_gralloc.c";
-    let old_c = r#"   case U_GRALLOC_TYPE_QCOM:
-#ifdef USE_IMAPPER
-      gralloc = u_gralloc_qcom_create();
-#endif
-      break;
-   case U_GRALLOC_TYPE_FALLBACK:"#;
-    let new_c = r#"   case U_GRALLOC_TYPE_QCOM:
-#ifdef USE_IMAPPER
-      gralloc = u_gralloc_qcom_create();
-#endif
-      break;
-   case U_GRALLOC_TYPE_AIMAPPER:
-#ifdef USE_IMAPPER
-      gralloc = u_gralloc_aimapper_create();
-#endif
-      break;
-   case U_GRALLOC_TYPE_FALLBACK:"#;
-    if exists(c) {
-        let t = read(c);
-        if t.contains(new_c) { println!("  {c}: factory already applied"); }
-        else if t.contains(old_c) { write(c, &t.replacen(old_c, new_c, 1)); println!("  {c}: factory applied"); }
-        else { eprintln!("  WARNING: {c}: anchor absent for factory - upstream refactored? skipping"); failed = true; }
-    } else { eprintln!("  WARNING: {c} missing - skipping factory"); }
-
-    let old_c2 = r#"      case U_GRALLOC_TYPE_FALLBACK:
-         grallocs[num_grallocs] = u_gralloc_fallback_create();
-         break;
-      }
-      gralloc_types[num_grallocs] = type;"#;
-    let new_c2 = r#"      case U_GRALLOC_TYPE_FALLBACK:
-         grallocs[num_grallocs] = u_gralloc_fallback_create();
-         break;
-      case U_GRALLOC_TYPE_AIMAPPER:
-         grallocs[num_grallocs] = u_gralloc_aimapper_create();
-         break;
-      }
-      gralloc_types[num_grallocs] = type;"#;
-    if exists(c) {
-        let t = read(c);
-        if t.contains(new_c2) { println!("  {c}: fallback-list already applied"); }
-        else if t.contains(old_c2) { write(c, &t.replacen(old_c2, new_c2, 1)); println!("  {c}: fallback-list applied"); }
-        else { eprintln!("  WARNING: {c}: anchor absent for fallback-list - upstream refactored? skipping"); failed = true; }
+        if t.contains("U_GRALLOC_TYPE_AIMAPPER") {
+            println!("  {h}: enum already applied");
+        } else {
+            let old_h = "   U_GRALLOC_TYPE_QCOM,\n   U_GRALLOC_TYPE_FALLBACK,";
+            let new_h = "   U_GRALLOC_TYPE_QCOM,\n   U_GRALLOC_TYPE_AIMAPPER,\n   U_GRALLOC_TYPE_FALLBACK,";
+            if t.contains(old_h) {
+                write(h, &t.replacen(old_h, new_h, 1));
+                println!("  {h}: enum applied");
+            } else {
+                eprintln!("  WARNING: {h}: anchor absent for enum - upstream refactored? skipping");
+                failed = true;
+            }
+        }
+    } else {
+        eprintln!("  WARNING: {h} missing - skipping enum");
+        failed = true;
     }
 
-    // internal.h
+    // u_gralloc_internal.h prototype
     let ih = "src/util/u_gralloc/u_gralloc_internal.h";
-    let old_ih = r#"struct u_gralloc *
-u_gralloc_cros_api_create(void);
-#else
-static inline struct u_gralloc *
-u_gralloc_qcom_create(void)
-{
-   return NULL;
-}
-static inline struct u_gralloc *
-u_gralloc_cros_api_create(void)
-{
-   return NULL;
-}
-#endif"#;
-    let new_ih = r#"struct u_gralloc *
-u_gralloc_cros_api_create(void);
-
-struct u_gralloc *
-u_gralloc_aimapper_create(void);
-#else
-static inline struct u_gralloc *
-u_gralloc_qcom_create(void)
-{
-   return NULL;
-}
-static inline struct u_gralloc *
-u_gralloc_cros_api_create(void)
-{
-   return NULL;
-}
-static inline struct u_gralloc *
-u_gralloc_aimapper_create(void)
-{
-   return NULL;
-}
-#endif"#;
     if exists(ih) {
         let t = read(ih);
-        if t.contains(new_ih) { println!("  {ih}: prototype already applied"); }
-        else if t.contains(old_ih) { write(ih, &t.replacen(old_ih, new_ih, 1)); println!("  {ih}: prototype applied"); }
-        else { eprintln!("  WARNING: {ih}: anchor absent for prototype - upstream refactored? skipping"); failed = true; }
-    } else { eprintln!("  WARNING: {ih} missing - skipping prototype"); }
+        if t.contains("u_gralloc_aimapper_create") {
+            println!("  {ih}: prototype already applied");
+        } else {
+            let old_ih = "extern struct u_gralloc *u_gralloc_qcom_create(void);";
+            let new_ih = "extern struct u_gralloc *u_gralloc_aimapper_create(void);\nextern struct u_gralloc *u_gralloc_qcom_create(void);";
+            if t.contains(old_ih) {
+                write(ih, &t.replacen(old_ih, new_ih, 1));
+                println!("  {ih}: prototype applied");
+            } else {
+                eprintln!("  WARNING: {ih}: anchor absent for prototype - upstream refactored? skipping");
+                failed = true;
+            }
+        }
+    } else {
+        eprintln!("  WARNING: {ih} missing - skipping prototype");
+        failed = true;
+    }
+
+    // u_gralloc.c wiring (new table layout or old switch layout)
+    let c = "src/util/u_gralloc/u_gralloc.c";
+    if exists(c) {
+        let mut t = read(c);
+        let mut wired = t.contains("u_gralloc_aimapper_create()");
+        if wired {
+            println!("  {c}: factory/table already applied");
+        } else {
+            let old_tbl = "   {.type = U_GRALLOC_TYPE_LIBDRM, .create = u_gralloc_libdrm_create},";
+            let new_tbl = "   {.type = U_GRALLOC_TYPE_AIMAPPER, .create = u_gralloc_aimapper_create},\n   {.type = U_GRALLOC_TYPE_LIBDRM, .create = u_gralloc_libdrm_create},";
+            let old_tbl2 = "   {.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create},"; 
+            let new_tbl2 = "   {.type = U_GRALLOC_TYPE_AIMAPPER, .create = u_gralloc_aimapper_create},\n   {.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create},";
+            let old_sw = "   case U_GRALLOC_TYPE_QCOM:\n#ifdef USE_IMAPPER\n      gralloc = u_gralloc_qcom_create();\n#endif\n      break;\n   case U_GRALLOC_TYPE_FALLBACK:";
+            let new_sw = "   case U_GRALLOC_TYPE_QCOM:\n#ifdef USE_IMAPPER\n      gralloc = u_gralloc_qcom_create();\n#endif\n      break;\n   case U_GRALLOC_TYPE_AIMAPPER:\n#ifdef USE_IMAPPER\n      gralloc = u_gralloc_aimapper_create();\n#endif\n      break;\n   case U_GRALLOC_TYPE_FALLBACK:";
+            let old_sw2 = "      case U_GRALLOC_TYPE_FALLBACK:\n         grallocs[num_grallocs] = u_gralloc_fallback_create();\n         break;\n      }\n      gralloc_types[num_grallocs] = type;";
+            let new_sw2 = "      case U_GRALLOC_TYPE_FALLBACK:\n         grallocs[num_grallocs] = u_gralloc_fallback_create();\n         break;\n      case U_GRALLOC_TYPE_AIMAPPER:\n         grallocs[num_grallocs] = u_gralloc_aimapper_create();\n         break;\n      }\n      gralloc_types[num_grallocs] = type;";
+            if t.contains(old_tbl) {
+                t = t.replacen(old_tbl, new_tbl, 1);
+                write(c, &t);
+                println!("  {c}: table wiring applied");
+                wired = true;
+            } else if t.contains(old_tbl2) {
+                t = t.replacen(old_tbl2, new_tbl2, 1);
+                write(c, &t);
+                println!("  {c}: table wiring applied");
+                wired = true;
+            } else if t.contains(old_sw) {
+                t = t.replacen(old_sw, new_sw, 1);
+                if t.contains(old_sw2) { t = t.replacen(old_sw2, new_sw2, 1); }
+                write(c, &t);
+                println!("  {c}: switch wiring applied");
+                wired = true;
+            } else {
+                eprintln!("  WARNING: {c}: anchor absent for aimapper wiring - upstream refactored? skipping");
+            }
+        }
+        if !wired { failed = true; }
+    } else {
+        eprintln!("  WARNING: {c} missing - skipping wiring");
+        failed = true;
+    }
 
     if failed {
         eprintln!("  FATAL: aimapper gralloc backend was NOT fully applied - the build would silently fall back to the broken fallback gralloc");

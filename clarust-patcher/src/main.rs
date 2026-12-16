@@ -1066,6 +1066,27 @@ add_gpus([
     println!("apply_a8xx_gpus: done");
 }
 
+fn cmd_validate_freedreno_devices() {
+    let path = "src/freedreno/common/freedreno_devices.py";
+    let text = read(path);
+    // Basic structural checks: braces/brackets/parens balance and key tokens present.
+    let mut stack: Vec<char> = Vec::new();
+    for (i, ch) in text.chars().enumerate() {
+        match ch {
+            '(' | '[' | '{' => stack.push(ch),
+            ')' => { if stack.pop() != Some('(') { die(format!("{path}: unmatched ')' at byte offset {i}")); } }
+            ']' => { if stack.pop() != Some('[') { die(format!("{path}: unmatched ']' at byte offset {i}")); } }
+            '}' => { if stack.pop() != Some('{') { die(format!("{path}: unmatched '}}' at byte offset {i}")); } }
+            _ => {}
+        }
+    }
+    if !stack.is_empty() { die(format!("{path}: unclosed delimiters: {}", stack.len())); }
+    for needle in ["a6xx_gen1 =", "a7xx_gen3 =", "A8XX"] {
+        if !text.contains(needle) { die(format!("{path}: missing expected token {needle}")); }
+    }
+    println!("{path}: basic structure OK");
+}
+
 fn cmd_apply_a7xx_gen1_quirks() {
     let path = "src/freedreno/common/freedreno_devices.py";
     let mut content = read(path);
@@ -1283,6 +1304,7 @@ fn main() -> ExitCode {
         "restore_gen8_profiles" => cmd_restore_gen8_profiles(),
         "apply_a8xx_gpus" => cmd_apply_a8xx_gpus(),
         "apply_a7xx_gen1_quirks" => cmd_apply_a7xx_gen1_quirks(),
+        "validate_freedreno_devices" => cmd_validate_freedreno_devices(),
         "fix_gralloc_flushall" => cmd_fix_gralloc_flushall(),
         "add_ubwc_swapchain_usage" => cmd_add_ubwc_swapchain_usage(),
         "add_aimapper_gralloc" => cmd_add_aimapper_gralloc(),

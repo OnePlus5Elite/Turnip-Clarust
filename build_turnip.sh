@@ -24,7 +24,7 @@ check_deps() {
         a7xx|a7xx-oneui|a8xx|a8xx-patched|unified) ;;
         *) die "VARIANT inválido: $VARIANT (use a7xx, a7xx-oneui, a8xx, a8xx-patched ou unified)" ;;
     esac
-    local deps="git meson ninja unzip curl flex bison zip glslangValidator python3 cargo"
+    local deps="git meson ninja unzip curl flex bison zip glslangValidator cargo python3"
     for dep in $deps; do
         command -v "$dep" >/dev/null 2>&1 || die "Falta a dependência: $dep"
     done
@@ -140,7 +140,7 @@ apply_variant_patches() {
             apply_a8xx_patches patched
             ;;
     esac
-    python3 -m py_compile src/freedreno/common/freedreno_devices.py
+    "$PATCHER" validate_freedreno_devices
 }
 
 apply_android_ndk_fixes() {

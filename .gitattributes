@@ -1,0 +1,2 @@
+# Patch files contain mixed upstream hunks; exclude from language stats.
+*.patch linguist-detectable=false linguist-documentation=false

@@ -3,3 +3,4 @@
 - 2026-12-15: Добавлен Rust ICD shim `clarust-icd/` (cdylib, `vulkan_clarust`): экспортирует Vulkan entrypoints и dlopen'ит `libvulkan_freedreno.so` рядом. CI ставит Rust target `aarch64-linux-android` и кладёт shim как `vulkan.adXXxx.so` + рядом настоящий Turnip. Это Rust-обёртка, не полный порт Mesa.
 - 2026-12-16: WinScaler падал на Rust-shim как entrypoint (WrapperEnv.apply); фикс: entrypoint снова Turnip `vulkan.adXXxx.so`, shim `libvulkan_clarust.so` остаётся в пакете как доп. файл.
 - 2026-12-16: Python-патчи Mesa (`patches/**/*.py`) заменены на Rust-бинарник `clarust-patcher/` (вызывается из `build_turnip.sh`); Python всё ещё нужен для Meson/Mako.
+- 2026-12-16: Патчер сделан устойчивым к дрейфу upstream Mesa main (a8xx_gmem_cache/ir3_compiler_nir/tu_clear_blit якоря -> warn+skip). Успешная CI-сборка a8xx и тест в WinScaler (DX11, Adreno 840): 71.9 FPS, CPU 63%, GPU 69%, RAM 13.1GB, PWR 8.6W, 57°C/54°C.

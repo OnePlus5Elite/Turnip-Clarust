@@ -24,7 +24,7 @@ check_deps() {
         a7xx|a7xx-oneui|a8xx|a8xx-patched|unified) ;;
         *) die "VARIANT inválido: $VARIANT (use a7xx, a7xx-oneui, a8xx, a8xx-patched ou unified)" ;;
     esac
-    local deps="git meson ninja unzip curl flex bison zip glslangValidator cargo python3"
+    local deps="git meson ninja unzip curl flex bison zip glslangValidator cargo"
     for dep in $deps; do
         command -v "$dep" >/dev/null 2>&1 || die "Falta a dependência: $dep"
     done

@@ -7,3 +7,4 @@ Thumbs.db
 *.tmp
 .agent/
 .papelera/
+clarust-icd/target/

@@ -1,0 +1,17 @@
+[package]
+name = "clarust-icd"
+version = "1.0.0"
+edition = "2021"
+description = "Clarust Vulkan ICD shim (Rust) forwarding to Turnip/freedreno"
+license = "MIT"
+
+[lib]
+name = "vulkan_clarust"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

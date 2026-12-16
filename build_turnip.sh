@@ -151,6 +151,7 @@ build_android() {
     [ -f "$NDK/aarch64-linux-android${cver}-clang" ] || cver=35
     [ -f "$NDK/aarch64-linux-android${cver}-clang" ] || cver=34
     [ -f "$NDK/aarch64-linux-android${cver}-clang" ] || die "Clang Android aarch64 não encontrado"
+    export ANDROID_CLANG_VER="$cver"
 
     mkdir -p "$WORKDIR/bin"
     ln -sf "$NDK/clang" "$WORKDIR/bin/cc"
@@ -225,6 +226,29 @@ EOF
     [ -f "$INSTALL_DIR/lib/libvulkan_freedreno.so" ] || die "libvulkan_freedreno.so não foi gerada"
 }
 
+build_clarust_rust() {
+    log "Compilando shim Clarust (Rust)..."
+    command -v cargo >/dev/null 2>&1 || die "Falta cargo (Rust toolchain)"
+    local cargo_target="aarch64-linux-android"
+    local linker="$NDK/aarch64-linux-android${ANDROID_CLANG_VER}-clang"
+    [ -f "$linker" ] || die "Linker Android não encontrado: $linker"
+
+    mkdir -p "$WORKDIR/.cargo"
+    cat > "$WORKDIR/.cargo/config.toml" <<CFG
+[target.aarch64-linux-android]
+linker = "$linker"
+ar = "$NDK/llvm-ar"
+CFG
+
+    export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker"
+    (cd "$REPO_ROOT/clarust-icd" && CARGO_HOME="${CARGO_HOME:-$WORKDIR/.cargo-home}"         cargo build --release --target "$cargo_target" --config "target.aarch64-linux-android.linker=\"$linker\"")
+
+    local built="$REPO_ROOT/clarust-icd/target/$cargo_target/release/libvulkan_clarust.so"
+    [ -f "$built" ] || die "libvulkan_clarust.so (Rust) não foi gerada"
+    cp "$built" "$INSTALL_DIR/lib/libvulkan_clarust.so"
+    log "Rust shim: $built"
+}
+
 package_driver() {
     local mesa_sha header_version output_dir archive suffix pretty lib_name
     mesa_sha="$(git rev-parse HEAD)"
@@ -243,7 +267,13 @@ package_driver() {
     local pkg_dir="$WORKDIR/package"
     rm -rf "$pkg_dir"
     mkdir -p "$pkg_dir"
-    cp "$output_dir/libvulkan_freedreno.so" "$pkg_dir/$lib_name"
+    # Rust shim is the Vulkan ICD entrypoint loaded by Winlator; it dlopens the real Turnip.
+    if [ -f "$output_dir/libvulkan_clarust.so" ]; then
+        cp "$output_dir/libvulkan_clarust.so" "$pkg_dir/$lib_name"
+        cp "$output_dir/libvulkan_freedreno.so" "$pkg_dir/libvulkan_freedreno.so"
+    else
+        cp "$output_dir/libvulkan_freedreno.so" "$pkg_dir/$lib_name"
+    fi
 
     python3 - "$mesa_sha" "$header_version" "$MIN_API" "$pkg_dir/meta.json" "$pretty" "$lib_name" <<'PYMETA'
 import json
@@ -254,7 +284,7 @@ commit, header_version, min_api, output, pretty, lib_name = sys.argv[1:]
 meta = {
     "schemaVersion": 1,
     "name": f"Clarust-1.0 {pretty}",
-    "description": f"Mesa {commit}",
+    "description": f"Clarust Rust ICD shim + Mesa {commit}",
     "author": "StevenMXZ",
     "packageVersion": "1.0",
     "vendor": "Mesa",
@@ -266,7 +296,9 @@ Path(output).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 PYMETA
 
     rm -f "$archive"
-    (cd "$pkg_dir" && zip -9 -q "$archive" "$lib_name" meta.json)
+    local files=("$lib_name" meta.json)
+    [ -f "$pkg_dir/libvulkan_freedreno.so" ] && files+=(libvulkan_freedreno.so)
+    (cd "$pkg_dir" && zip -9 -q "$archive" "${files[@]}")
     unzip -tq "$archive"
     log "Gerado: $archive"
 }
@@ -281,6 +313,7 @@ main() {
     apply_variant_patches
     apply_android_ndk_fixes
     build_android
+    build_clarust_rust
     package_driver
 }
 

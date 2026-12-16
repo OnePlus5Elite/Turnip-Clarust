@@ -414,10 +414,10 @@ fn cmd_apply_a8xx_cat4_rpt() {
 fn cmd_restore_gen8_profiles() {
     let fd6 = "src/freedreno/common/fd6_gmem_cache.h";
     let a8xx = "src/freedreno/common/a8xx_gmem_cache.h";
-    for p in [fd6, a8xx] { if !exists(p) { die(format!("Missing {p}")); } }
 
-    let mut text = read(fd6);
-    let replacement_a8xx = r#"__exclusive_cache_access
+    if exists(fd6) {
+        let mut text = read(fd6);
+        let replacement_a8xx = r#"__exclusive_cache_access
 static inline struct gmem_layout
 get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config,
                 bool gmem, uint32_t num_views, uint32_t gmem_alignw,
@@ -436,13 +436,10 @@ get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config
                                   minx, miny, width, height);
    }
 }"#;
-    let old_form = "static inline struct gmem_layout\nget_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config,";
-    if !text.contains(replacement_a8xx) {
-        // find the function and replace up to its closing brace by locating next function marker
-        if let Some(start) = text.find("__exclusive_cache_access\nstatic inline struct gmem_layout\nget_gmem_layout(") {
-            // find the end of this function (next __exclusive_cache_access or next static inline struct gmem_layout? no)
-            // Easier: replace known upstream A8xx-direct form
-            let old_direct = r#"__exclusive_cache_access
+        let old_form = "static inline struct gmem_layout\nget_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config,";
+        if !text.contains(replacement_a8xx) {
+            if let Some(start) = text.find("__exclusive_cache_access\nstatic inline struct gmem_layout\nget_gmem_layout(") {
+                let old_direct = r#"__exclusive_cache_access
 static inline struct gmem_layout
 get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config,
                 bool gmem, uint32_t num_views, uint32_t gmem_alignw,
@@ -463,40 +460,45 @@ get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config
    }
    /* clang-format on */
 }"#;
-            if text.contains(old_direct) {
-                text = text.replacen(old_direct, replacement_a8xx, 1);
-                write(fd6, &text);
-                println!("{fd6}: restored chip >= 8 A8xx GMEM dispatch");
-            } else if text.contains(old_form) {
-                // generic fallback: find function bounds
-                let mut depth = 0i32;
-                let mut end = None;
-                let mut saw_open = false;
-                let bytes = text[start..].as_bytes();
-                let mut i = 0usize;
-                while i < bytes.len() {
-                    if bytes[i] == b'{' { depth += 1; saw_open = true; }
-                    else if bytes[i] == b'}' { depth -= 1; if saw_open && depth == 0 { end = Some(start + i + 1); break; } }
-                    i += 1;
+                if text.contains(old_direct) {
+                    text = text.replacen(old_direct, replacement_a8xx, 1);
+                    write(fd6, &text);
+                    println!("{fd6}: restored chip >= 8 A8xx GMEM dispatch");
+                } else if text.contains(old_form) {
+                    let mut depth = 0i32;
+                    let mut end = None;
+                    let mut saw_open = false;
+                    let bytes = text[start..].as_bytes();
+                    let mut i = 0usize;
+                    while i < bytes.len() {
+                        if bytes[i] == b'{' { depth += 1; saw_open = true; }
+                        else if bytes[i] == b'}' { depth -= 1; if saw_open && depth == 0 { end = Some(start + i + 1); break; } }
+                        i += 1;
+                    }
+                    let end = end.unwrap_or_else(|| die(format!("{fd6}: cannot bound get_gmem_layout")));
+                    text.replace_range(start..end, replacement_a8xx);
+                    write(fd6, &text);
+                    println!("{fd6}: restored chip >= 8 A8xx GMEM dispatch (generic)");
+                } else {
+                    die(format!("{fd6}: anchor missing for GMEM dispatch"));
                 }
-                let end = end.unwrap_or_else(|| die(format!("{fd6}: cannot bound get_gmem_layout")));
-                text.replace_range(start..end, replacement_a8xx);
-                write(fd6, &text);
-                println!("{fd6}: restored chip >= 8 A8xx GMEM dispatch (generic)");
+            } else if text.contains(old_form) {
+                die(format!("{fd6}: unexpected get_gmem_layout layout"));
+            } else if text.contains("if (info->chip == 8)") || text.contains("chip >= 8") {
+                println!("{fd6}: Gen8 GMEM handling already present upstream");
             } else {
-                die(format!("{fd6}: anchor missing for GMEM dispatch"));
+                eprintln!("  WARNING: {fd6}: no known GMEM dispatch anchor; skipping");
             }
-        } else if text.contains(old_form) {
-            die(format!("{fd6}: unexpected get_gmem_layout layout"));
         } else {
-            die(format!("{fd6}: anchor missing for GMEM dispatch"));
+            println!("{fd6}: chip >= 8 GMEM dispatch already present");
         }
     } else {
-        println!("{fd6}: chip >= 8 GMEM dispatch already present");
+        eprintln!("  WARNING: {fd6} missing - skipping GMEM dispatch");
     }
 
-    let mut a8 = read(a8xx);
-    let old_a8 = r#"      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
+    if exists(a8xx) {
+        let mut a8 = read(a8xx);
+        let old_a8 = r#"      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
       .per_ccu_depth_cache_size = 4 * 64 * 1024,
       .per_ccu_color_cache_size = 128 * 1024,
       .depth_gmem_stride = 128 * 256,
@@ -504,7 +506,7 @@ get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config
       .concurrent_resolves = true,
    },
 };"#;
-    let new_a8 = r#"      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
+        let new_a8 = r#"      .ccu_cntl_gmem_2d = A8XX_CCU_GMEM_FAST_CLEAR_DEPTH_ENABLE,
       .per_ccu_depth_cache_size = 4 * 64 * 1024,
       .per_ccu_color_cache_size = 128 * 1024,
       .depth_gmem_stride = 128 * 256,
@@ -532,14 +534,63 @@ get_gmem_layout(const struct fd_dev_info *info, const struct gmem_config *config
       .concurrent_resolves = true,
    },
 };"#;
-    if a8.contains(".num_ccu = 4,") && a8.contains(".num_ccu = 2,") && a8.contains("per_ccu_depth_cache_size = 4 * 128 * 1024") {
-        println!("{a8xx}: GMEM profiles already present");
-    } else if a8.contains(old_a8) {
-        a8 = a8.replacen(old_a8, new_a8, 1);
-        write(a8xx, &a8);
-        println!("{a8xx}: restored missing 2-CCU/4-CCU GMEM profiles");
+        if a8.contains(".num_ccu = 4,") && a8.contains(".num_ccu = 2,") && a8.contains("per_ccu_depth_cache_size = 4 * 128 * 1024") {
+            println!("{a8xx}: GMEM profiles already present");
+        } else if a8.contains(old_a8) {
+            a8 = a8.replacen(old_a8, new_a8, 1);
+            write(a8xx, &a8);
+            println!("{a8xx}: restored missing 2-CCU/4-CCU GMEM profiles");
+        } else {
+            eprintln!("  WARNING: {a8xx}: anchor missing for GMEM profiles; skipping");
+        }
     } else {
-        die(format!("{a8xx}: anchor missing for GMEM profiles"));
+        eprintln!("  WARNING: {a8xx} missing - skipping A8xx GMEM profiles (upstream layout changed)");
+    }
+
+    // IR3 profile helpers (if anchors exist)
+    let ir3c = "src/freedreno/ir3/ir3_compiler.c";
+    if exists(ir3c) {
+        let t = read(ir3c);
+        if t.contains("ir3_get_gpu_profile") {
+            println!("{ir3c}: Gen8 IR3 profile table already present");
+        } else {
+            let old = "const char *ir3_shader_override_path = NULL;\n\n";
+            let new = "const char *ir3_shader_override_path = NULL;\n\nstruct ir3_gpu_profile\nir3_get_gpu_profile(uint32_t chip_id)\n{\n    switch (chip_id) {\n    case 0x44010000: /* Adreno 810 */\n        return (struct ir3_gpu_profile){90, 4, 4, false};\n    case 0x44030000: /* Adreno 825 */\n        return (struct ir3_gpu_profile){85, 8, 8, true};\n    case 0x44030A20: /* Adreno 829 */\n        return (struct ir3_gpu_profile){80, 10, 8, true};\n    case 0x44050001: /* Adreno 830 */\n        return (struct ir3_gpu_profile){75, 16, 12, true};\n    case 0x43050A31: /* Adreno 830 variant */\n        return (struct ir3_gpu_profile){75, 16, 12, true};\n    case 0x43050A32: /* Adreno 840 */\n        return (struct ir3_gpu_profile){70, 20, 16, true};\n    default:\n        return (struct ir3_gpu_profile){85, 8, 8, false};\n    }\n}\n\nuint32_t\nir3_effective_reg_size(struct ir3_compiler *compiler)\n{\n    struct ir3_gpu_profile profile = ir3_get_gpu_profile(compiler->dev_id->chip_id);\n    return compiler->reg_size_vec4 * profile.reg_efficiency / 100;\n}\n\n";
+            if t.contains(old) { write(ir3c, &t.replacen(old, new, 1)); println!("{ir3c}: Gen8 IR3 profile table applied"); }
+            else { eprintln!("  WARNING: {ir3c}: anchor absent for Gen8 IR3 profile table; skipping"); }
+        }
+    }
+    let ir3h = "src/freedreno/ir3/ir3_compiler.h";
+    if exists(ir3h) {
+        let mut t = read(ir3h);
+        if !t.contains("struct ir3_gpu_profile {") {
+            let old = "struct ir3_compiler {\n";
+            let new = "struct ir3_gpu_profile {\n    uint32_t reg_efficiency;\n    uint32_t max_sy_inflight;\n    uint32_t max_ss_inflight;\n    bool force_double_threadsize;\n};\n\nstruct ir3_compiler {\n";
+            if t.contains(old) { t = t.replacen(old, new, 1); println!("{ir3h}: Gen8 IR3 profile structure applied"); } else { eprintln!("  WARNING: {ir3h}: anchor absent for profile structure"); }
+        } else { println!("{ir3h}: Gen8 IR3 profile structure already present"); }
+        if !t.contains("ir3_use_aggressive_const_limits") {
+            let old = "\nENDC;\n";
+            let new = "\n/* ========== A8XX HELPER FUNCTIONS ========== */\n\nstruct ir3_gpu_profile;\nstruct ir3_gpu_profile ir3_get_gpu_profile(uint32_t chip_id);\nuint32_t ir3_effective_reg_size(struct ir3_compiler *compiler);\n\nstatic inline bool\nir3_force_double_threadsize(struct ir3_compiler *compiler)\n{\n   if (compiler->gen >= 8) {\n      struct ir3_gpu_profile profile = ir3_get_gpu_profile(compiler->dev_id->chip_id);\n      return profile.force_double_threadsize;\n   }\n   return compiler->info->props.supports_double_threadsize;\n}\n\n/* Helper function to check if A8XX should use aggressive const limits */\nstatic inline bool\nir3_use_aggressive_const_limits(struct ir3_compiler *compiler)\n{\n   return compiler->gen >= 8;\n}\n\n/* Helper function to get optimal delay slots for current gen */\nstatic inline unsigned\nir3_get_alu_to_alu_delay(struct ir3_compiler *compiler)\n{\n   if (compiler->gen >= 8)\n      return 1;\n   if (compiler->gen >= 7)\n      return 2;\n   return 3;\n}\n\nstatic inline unsigned\nir3_get_non_alu_delay(struct ir3_compiler *compiler)\n{\n   if (compiler->gen >= 8)\n      return 4;\n   if (compiler->gen >= 7)\n      return 5;\n   return 6;\n}\n\n/* ========== END A8XX HELPER FUNCTIONS ========== */\n\nENDC;\n";
+            if t.contains(old) { t = t.replacen(old, new, 1); println!("{ir3h}: Gen8 IR3 profile helpers applied"); } else { eprintln!("  WARNING: {ir3h}: anchor absent for profile helpers"); }
+        } else { println!("{ir3h}: Gen8 IR3 profile helpers already present"); }
+        write(ir3h, &t);
+    }
+
+    let tu = "src/freedreno/vulkan/tu_cmd_buffer.cc";
+    if exists(tu) {
+        let mut t = read(tu);
+        let old = "   if (tu7_cb_disable_reason(disable_cb, cmd, \"disable_cb\") ||\n";
+        let new = "   if (tu7_cb_disable_reason(\n          cmd->device->physical_device->info->chip == A8XX &&\n          !TU_DEBUG(FORCE_CONCURRENT_BINNING), cmd, \"A8xx concurrent binning disabled\") ||\n       tu7_cb_disable_reason(disable_cb, cmd, \"disable_cb\") ||\n";
+        if t.contains("A8xx concurrent binning disabled") { println!("{tu}: A8xx concurrent binning default already present"); }
+        else if t.contains(old) { t = t.replacen(old, new, 1); println!("{tu}: A8xx concurrent binning default applied"); }
+        else { eprintln!("  WARNING: {tu}: anchor absent for A8xx concurrent binning default; skipping"); }
+
+        let old2 = "       cmd_buffer->device->instance->drirc.perf.allow_concurrent_binning) {\n";
+        let new2 = "       (CHIP < A8XX || TU_DEBUG(FORCE_CONCURRENT_BINNING)) &&\n       cmd_buffer->device->instance->drirc.perf.allow_concurrent_binning) {\n";
+        if t.contains("(CHIP < A8XX || TU_DEBUG(FORCE_CONCURRENT_BINNING)) &&") { println!("{tu}: A8xx concurrent binning barrier guard already present"); }
+        else if t.contains(old2) { t = t.replacen(old2, new2, 1); println!("{tu}: A8xx concurrent binning barrier guard applied"); }
+        else { eprintln!("  WARNING: {tu}: anchor absent for A8xx concurrent binning barrier guard; skipping"); }
+        write(tu, &t);
     }
 }
 

@@ -1,0 +1,3 @@
+# Память проекта
+- 2026-12-15: Сборка драйверов только через GitHub Actions (локально не собирать). Пушить всегда в `main`. Пакет называется Clarust-1.0; для Winlator имя библиотеки в ZIP/meta должно быть `vulkan.ad08xx.so` (a8xx/a8xx-patched), `vulkan.ad07xx.so` (a7xx), не `libvulkan_freedreno.so`.
+- 2026-12-15: Добавлен Rust ICD shim `clarust-icd/` (cdylib, `vulkan_clarust`): экспортирует Vulkan entrypoints и dlopen'ит `libvulkan_freedreno.so` рядом. CI ставит Rust target `aarch64-linux-android` и кладёт shim как `vulkan.adXXxx.so` + рядом настоящий Turnip. Это Rust-обёртка, не полный порт Mesa.

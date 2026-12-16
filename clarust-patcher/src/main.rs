@@ -34,6 +34,26 @@ fn replace_once(path: &str, old: &str, new: &str, what: &str) -> bool {
     true
 }
 
+fn replace_once_warn(path: &str, old: &str, new: &str, what: &str) -> bool {
+    if !exists(path) {
+        eprintln!("  WARNING: {path} missing - skipping {what}");
+        return false;
+    }
+    let mut text = read(path);
+    if text.contains(new) {
+        println!("{path}: {what} already present upstream");
+        return false;
+    }
+    if !text.contains(old) {
+        eprintln!("  WARNING: {path}: anchor missing for {what}; skipping");
+        return false;
+    }
+    text = text.replacen(old, new, 1);
+    write(path, &text);
+    println!("{path}: {what}");
+    true
+}
+
 fn replace_once_soft(path: &str, old: &str, new: &str, what: &str) -> bool {
     if !exists(path) {
         eprintln!("  WARNING: {path} missing - skipping {what}");
@@ -168,6 +188,7 @@ fn cmd_a8xx_gpu_ids() {
 
 fn cmd_a8xx_lrz_color_mask() {
     let path = "src/freedreno/vulkan/tu_cmd_buffer.cc";
+    if !exists(path) { eprintln!("  WARNING: {path} missing - skipping A8xx LRZ workaround"); return; }
     let old = r#"      if ((rp->has_zs_self_dep || rp->sysmem_single_prim_mode) && !is_ccu_flush)
          tu_emit_cache_flush_ccu(cmd, cs, CCU_GMEM_COLOR | CCU_GMEM_DEPTH);
       else
@@ -320,7 +341,7 @@ tu6_disable_lrz_via_depth_view(struct tu_cmd_buffer *cmd,
    /* Make sure that the disable takes effect if a draw follows. */
    cmd->state.dirty |= TU_CMD_DIRTY_LRZ;
 }"#;
-    replace_once(path, old2, new2, "added A8xx LRZ workaround emitter");
+    replace_once_warn(path, old2, new2, "added A8xx LRZ workaround emitter");
 
     let old3 = r#"   tu6_disable_lrz_via_depth_view<CHIP>(cmd, cs);
 }"#;
@@ -328,11 +349,15 @@ tu6_disable_lrz_via_depth_view(struct tu_cmd_buffer *cmd,
    tu6_a8xx_apply_lrz_color_mask_workaround<CHIP>(cmd, cs);
 }"#;
     // only first occurrence
-    replace_once(path, old3, new3, "hooked A8xx LRZ workaround into depth prepass");
+    replace_once_warn(path, old3, new3, "hooked A8xx LRZ workaround into depth prepass");
 }
 
 fn cmd_a8xx_resolve_cr_cntl() {
     let path = "src/freedreno/vulkan/tu_clear_blit.cc";
+    if !exists(path) {
+        eprintln!("  WARNING: {path} missing - skipping A8xx resolve CNTL patch");
+        return;
+    }
     let old = r#"      tu_cs_emit_regs(cs, A7XX_SP_PS_2D_SRC_INFO(
                              .color_format = fmt,
                              .tile_mode = TILE6_LINEAR,
@@ -379,7 +404,18 @@ fn cmd_a8xx_resolve_cr_cntl() {
                               */
                              .depth = 1,
                           ));"#;
-    replace_once(path, old, new, "added A8xx resolve CNTL for 2D blit path");
+    let mut text = read(path);
+    if text.contains("A8XX_GRAS_2D_RESOLVE_CNTL_1(.color_format = fmt)") {
+        println!("{path}: A8xx resolve CNTL for 2D blit path already present");
+        return;
+    }
+    if !text.contains(old) {
+        eprintln!("  WARNING: {path}: anchor missing for A8xx resolve CNTL 2D blit path; skipping");
+        return;
+    }
+    text = text.replacen(old, new, 1);
+    write(path, &text);
+    println!("{path}: added A8xx resolve CNTL for 2D blit path");
 }
 
 fn cmd_apply_a8xx_cat4_rpt() {

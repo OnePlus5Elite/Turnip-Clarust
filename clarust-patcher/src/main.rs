@@ -383,7 +383,13 @@ fn cmd_a8xx_resolve_cr_cntl() {
 }
 
 fn cmd_apply_a8xx_cat4_rpt() {
-    let path = "src/freedreno/ir3/ir3_compiler_nir.cc";
+    // Upstream moved/renamed this file across Mesa versions; try known locations.
+    let candidates = ["src/freedreno/ir3/ir3_compiler_nir.cc", "src/freedreno/ir3/ir3_compiler_nir.c"];
+    let path = candidates.iter().copied().find(|p| exists(p));
+    let Some(path) = path else {
+        eprintln!("  WARNING: ir3_compiler_nir.c/.cc not found; skipping A8xx cat4/rpt lowering patch");
+        return;
+    };
     let old = r#"      if ((nir->info.stage == MESA_SHADER_TASK ||
            nir->info.stage == MESA_SHADER_MESH) &&
           !nir->info.cs.workgroup_size_variable &&
@@ -408,7 +414,18 @@ fn cmd_apply_a8xx_cat4_rpt() {
       if (compiler->gen >= 8)
          NIR_PASS(_, nir, nir_lower_indirect_derefs, nir_var_function_temp, UINT32_MAX);
    }"#;
-    replace_once(path, old, new, "added A8xx cat4/rpt IR3 lowering");
+    let mut text = read(path);
+    if text.contains("avoid switch-table (CAT4 absneg.gtot) lowering") {
+        println!("{path}: A8xx cat4/rpt IR3 lowering already present");
+        return;
+    }
+    if !text.contains(old) {
+        eprintln!("  WARNING: {path}: anchor missing for A8xx cat4/rpt lowering; skipping");
+        return;
+    }
+    text = text.replacen(old, new, 1);
+    write(path, &text);
+    println!("{path}: added A8xx cat4/rpt IR3 lowering");
 }
 
 fn cmd_restore_gen8_profiles() {

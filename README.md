@@ -1,4 +1,4 @@
-# Clarust-1.0 (Turnip AdrenoTools for Android)
+# Turnip-Clarust (Turnip AdrenoTools for Android)
 
 AdrenoTools package for A840, built with NDK r29 and KGSL.
 

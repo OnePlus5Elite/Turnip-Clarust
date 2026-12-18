@@ -1,0 +1,15 @@
+[package]
+name = "clarust-builder"
+version = "0.1.0"
+edition = "2021"
+description = "Clarust Turnip build/patch tool (Rust)"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -9,3 +9,6 @@ Thumbs.db
 .papelera/
 clarust-icd/target/
 clarust-patcher/target/
+
+# Rust builder
+/clarust-builder/target/

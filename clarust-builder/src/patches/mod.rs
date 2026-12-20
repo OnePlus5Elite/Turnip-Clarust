@@ -1,14 +1,22 @@
+#[allow(dead_code)]
 pub mod util;
+pub mod proven;
+#[allow(dead_code)]
 pub mod android_gralloc;
+#[allow(dead_code)]
 pub mod android_ubwc;
+#[allow(dead_code)]
 pub mod android_aimapper;
 pub mod android_ndk;
+#[allow(dead_code)]
 pub mod a7xx;
+#[allow(dead_code)]
 pub mod a8xx;
 
 use std::path::Path;
 use util::PatchError;
 
+#[allow(dead_code)]
 pub fn apply_variant(repo: &Path, variant: &str) -> Result<(), PatchError> {
     match variant {
         "a7xx" | "a7xx-oneui" | "a8xx" | "a8xx-patched" | "unified" => {}
@@ -64,6 +72,7 @@ pub fn apply_variant(repo: &Path, variant: &str) -> Result<(), PatchError> {
     Ok(())
 }
 
+#[allow(dead_code)]
 fn apply_extra_common<F>(repo: &Path, apply_patch: &F) -> Result<(), PatchError>
 where
     F: Fn(&str) -> Result<(), PatchError>,

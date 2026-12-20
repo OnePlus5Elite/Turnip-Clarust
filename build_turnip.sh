@@ -268,7 +268,7 @@ package_driver() {
         a8xx-patched) suffix="A8xx-Patched"; pretty="A8xx Patched"; lib_name="vulkan.ad08xx.so" ;;
         unified)      suffix="Unified";      pretty="Unified";      lib_name="vulkan.clarust.so" ;;
     esac
-    archive="$WORKDIR/Clarust-1.0_${suffix}.zip"
+    archive="$WORKDIR/Clarust-v.1.0_${suffix}.zip"
 
     local pkg_dir="$WORKDIR/package"
     rm -rf "$pkg_dir"
@@ -284,7 +284,7 @@ package_driver() {
     cat > "$pkg_dir/meta.json" <<META
 {
   "schemaVersion": 1,
-  "name": "Clarust-1.0 ${pretty}",
+  "name": "Clarust-v.1.0 ${pretty}",
   "description": "Mesa Turnip ${mesa_sha} (+ Clarust Rust shim)",
   "author": "StevenMXZ",
   "packageVersion": "1",

@@ -90,8 +90,9 @@ fn cmd_apply(args: &[String]) -> ExitCode {
     let variant = arg_value(args, "--variant").unwrap_or_else(|| env::var("VARIANT").unwrap_or_else(|_| "a7xx".into()));
     let mesa = PathBuf::from(arg_value(args, "--mesa").unwrap_or_else(|| ".".into()));
     let old = env::current_dir().ok();
+    env::set_var("CLARUST_REPO_ROOT", &repo);
     if mesa != PathBuf::from(".") { let _ = env::set_current_dir(&mesa); }
-    let res = patches::apply_variant(&repo, &variant);
+    let res = patches::proven::apply(&repo, &variant);
     if let Some(d) = old { let _ = env::set_current_dir(d); }
     if let Err(e) = res { die(&format!("apply: {e}")); }
     log(&format!("Патчи применены (variant={variant})"));
@@ -167,10 +168,11 @@ fn build(repo: &Path, variant: &str) -> Result<(), String> {
     }
     run(Command::new("git").args(["-C"]).arg(&mesa_dir).args(["checkout","-q","--detach","FETCH_HEAD"]), "git checkout");
 
-    // apply patches in mesa dir
+    // apply patches in mesa dir, using the verified clarust-patcher sequence
     let old_cwd = env::current_dir().map_err(|e| e.to_string())?;
+    env::set_var("CLARUST_REPO_ROOT", repo);
     env::set_current_dir(&mesa_dir).map_err(|e| e.to_string())?;
-    let apply_res = patches::apply_variant(repo, variant);
+    let apply_res = patches::proven::apply(repo, variant);
     env::set_current_dir(&old_cwd).map_err(|e| e.to_string())?;
     apply_res.map_err(|e| e.to_string())?;
 
@@ -347,24 +349,23 @@ fn package_driver(repo: &Path, workdir: &Path, variant: &str, min_api: u32) -> R
 
     let shim = install_lib.join("libvulkan_clarust.so");
     let turnip = install_lib.join("libvulkan_freedreno.so");
-    let mut files: Vec<String> = Vec::new();
+    // WinScaler: the loader-facing library must be Turnip itself. The Rust ICD
+    // shim is shipped only as an extra file; using it as entrypoint breaks
+    // WrapperEnv.apply in some Winlator forks.
+    fs::copy(&turnip, pkg_dir.join(lib_name)).map_err(|e| e.to_string())?;
+    let mut files: Vec<String> = vec![lib_name.to_string()];
     if shim.exists() {
-        fs::copy(&shim, pkg_dir.join(lib_name)).map_err(|e| e.to_string())?;
-        fs::copy(&turnip, pkg_dir.join("libvulkan_freedreno.so")).map_err(|e| e.to_string())?;
-        files.push(lib_name.to_string());
-        files.push("libvulkan_freedreno.so".to_string());
-    } else {
-        fs::copy(&turnip, pkg_dir.join(lib_name)).map_err(|e| e.to_string())?;
-        files.push(lib_name.to_string());
+        fs::copy(&shim, pkg_dir.join("libvulkan_clarust.so")).map_err(|e| e.to_string())?;
+        files.push("libvulkan_clarust.so".to_string());
     }
     files.push("meta.json".to_string());
 
     let meta = format!(
-        "{{\n  \"schemaVersion\": 1,\n  \"name\": \"Clarust-1.0 {pretty}\",\n  \"description\": \"Clarust Rust ICD shim + Mesa {mesa_sha}\",\n  \"author\": \"StevenMXZ\",\n  \"packageVersion\": \"1.0\",\n  \"vendor\": \"Mesa\",\n  \"driverVersion\": \"Vulkan 1.4.{header_version}\",\n  \"minApi\": {min_api},\n  \"libraryName\": \"{lib_name}\"\n}}\n"
+        "{{\n  \"schemaVersion\": 1,\n  \"name\": \"Clarust-v.1.0 {pretty}\",\n  \"description\": \"Mesa Turnip {mesa_sha} (+ Clarust Rust shim)\",\n  \"author\": \"StevenMXZ\",\n  \"packageVersion\": \"1\",\n  \"vendor\": \"Mesa\",\n  \"driverVersion\": \"Vulkan 1.4.{header_version}\",\n  \"minApi\": {min_api},\n  \"libraryName\": \"{lib_name}\"\n}}\n"
     );
     fs::write(pkg_dir.join("meta.json"), meta).map_err(|e| e.to_string())?;
 
-    let archive = workdir.join(format!("Clarust-1.0_{}.zip", suffix));
+    let archive = workdir.join(format!("Clarust-v.1.0_{}.zip", suffix));
     if archive.exists() { fs::remove_file(&archive).map_err(|e| e.to_string())?; }
     let mut zip_cmd = Command::new("zip");
     zip_cmd.args(["-9","-q"]).arg(&archive);

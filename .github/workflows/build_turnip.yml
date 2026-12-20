@@ -43,18 +43,21 @@ jobs:
       - name: Build driver (${{ matrix.variant }})
         env:
           VARIANT: ${{ matrix.variant }}
-        run: bash build_turnip.sh
+        run: |
+          cargo build --release --manifest-path clarust-builder/Cargo.toml
+          clarust-builder/target/release/clarust-builder build \
+            --repo "$GITHUB_WORKSPACE" --variant "$VARIANT"
       - name: Locate ZIP
         id: zip
         run: |
-          archive=$(ls turnip_workdir/Clarust-1.0_*.zip)
+          archive=$(ls turnip_workdir/Clarust-v.1.0_*.zip)
           test -f "$archive"
           echo "path=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         id: upload
         continue-on-error: true
         with:
-          name: Clarust-1.0-${{ matrix.variant }}
+          name: Clarust-v.1.0-${{ matrix.variant }}
           path: turnip_workdir/package/
           if-no-files-found: error
       - name: Save ZIP in a private draft if artifact upload fails
@@ -66,6 +69,6 @@ jobs:
           unzip -tq "$archive"
           release_url=$(gh release create "ci-clarust-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.variant }}" \
             "$archive" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "Clarust-1.0 ${{ matrix.variant }} build ${GITHUB_RUN_NUMBER}" \
+            --title "Clarust-v.1.0 ${{ matrix.variant }} build ${GITHUB_RUN_NUMBER}" \
             --notes "GitHub Actions could not store the build artifact. This draft contains the ZIP from the build.")
           printf '[Download the ZIP from the draft release](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"

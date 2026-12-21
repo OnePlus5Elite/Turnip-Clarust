@@ -1,4 +1,5 @@
 mod patches;
+mod verify;
 
 use std::env;
 
@@ -55,7 +56,7 @@ fn repo_root() -> PathBuf {
 
 fn usage() -> ! {
     eprintln!(
-        "Usage:\n  clarust-builder apply --repo <repo-root> --variant <a7xx|a7xx-oneui|a8xx|a8xx-patched|unified>\n  clarust-builder build [--variant <...>] [--repo <repo-root>]\n  clarust-builder fix-ndk --mesa <mesa-dir>"
+        "Usage:\n  clarust-builder apply --repo <repo-root> --variant <a7xx|a7xx-oneui|a8xx|a8xx-patched|unified>\n  clarust-builder build [--variant <...>] [--repo <repo-root>]\n  clarust-builder fix-ndk --mesa <mesa-dir>\n  clarust-builder verify [--repo <repo-root>] [--variant <...>] [--workdir <dir>]"
     );
     std::process::exit(2);
 }
@@ -81,6 +82,7 @@ fn main() -> ExitCode {
         "build" => cmd_build(&args[2..]),
         "fix-ndk" => cmd_fix_ndk(&args[2..]),
         "package" => cmd_package(&args[2..]),
+        "verify" => cmd_verify(&args[2..]),
         _ => usage(),
     }
 }
@@ -115,6 +117,20 @@ fn cmd_package(args: &[String]) -> ExitCode {
     if let Err(e) = package_driver(&repo, &workdir, &variant, min_api) {
         die(&format!("package: {e}"));
     }
+    if let Err(e) = verify::verify_package(&workdir, &variant) {
+        die(&format!("verify: {e}"));
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_verify(args: &[String]) -> ExitCode {
+    let repo = PathBuf::from(arg_value(args, "--repo").unwrap_or_else(|| ".".into()));
+    let workdir = PathBuf::from(arg_value(args, "--workdir").unwrap_or_else(|| repo.join("turnip_workdir").to_string_lossy().into_owned()));
+    let variant = arg_value(args, "--variant").unwrap_or_else(|| env::var("VARIANT").unwrap_or_else(|_| "a7xx".into()));
+    if let Err(e) = verify::verify_package(&workdir, &variant) {
+        die(&format!("verify: {e}"));
+    }
+    log("Проверка пакета пройдена: entrypoint Turnip, shim — доп. файл");
     ExitCode::SUCCESS
 }
 
@@ -191,7 +207,8 @@ fn build(repo: &Path, variant: &str) -> Result<(), String> {
     env::set_current_dir(&mesa_dir).map_err(|e| e.to_string())?;
     let pkg_res = package_driver(repo, &workdir, variant, min_api);
     env::set_current_dir(&old_cwd).map_err(|e| e.to_string())?;
-    pkg_res
+    pkg_res?;
+    verify::verify_package(&workdir, variant).map_err(|e| e.to_string())
 }
 
 fn validate_variant(variant: &str) -> Result<(), String> {
@@ -334,14 +351,7 @@ fn package_driver(repo: &Path, workdir: &Path, variant: &str, min_api: u32) -> R
         }
     }
     let header_version = header_version.ok_or_else(|| "VK_HEADER_VERSION inválido".to_string())?;
-    let (suffix, pretty, lib_name) = match variant {
-        "a7xx" => ("A7xx", "A7xx", "vulkan.ad07xx.so"),
-        "a7xx-oneui" => ("A7xx-OneUI", "A7xx OneUI", "vulkan.ad07xx.so"),
-        "a8xx" => ("A8xx", "A8xx", "vulkan.ad08xx.so"),
-        "a8xx-patched" => ("A8xx-Patched", "A8xx Patched", "vulkan.ad08xx.so"),
-        "unified" => ("Unified", "Unified", "vulkan.clarust.so"),
-        _ => return Err(format!("VARIANT inválido: {variant}")),
-    };
+    let (suffix, pretty, lib_name) = verify::package_identity(variant)?;
     let install_lib = workdir.join("install/lib");
     let pkg_dir = workdir.join("package");
     if pkg_dir.exists() { fs::remove_dir_all(&pkg_dir).map_err(|e| e.to_string())?; }

@@ -2,12 +2,25 @@
 
 AdrenoTools package for A840, built with NDK r29 and KGSL.
 
-Run **Build Turnip Android** in Actions (it uses `clarust-builder`); `bash build_turnip.sh` remains as the shell fallback.
-The ZIP is written to `turnip_workdir/` as `Clarust-v.1.0_<variant>.zip`.
+Сборка идёт через GitHub Actions workflow **Build Turnip Android** (`.github/workflows/build_turnip.yml`), ветка `main`.
+Локально драйвер не собирается: проверка только через Actions.
 
-The build is orchestrated by the Rust CLI `clarust-builder`, which compiles in
-the `clarust-patcher` source so the edits match the verified build:
-`cargo build --release --manifest-path clarust-builder/Cargo.toml` and then
-`clarust-builder/target/release/clarust-builder build --repo . --variant <variant>`.
-`clarust-patcher` and `clarust-icd` remain Rust components inside the package.
+Команда сборки в CI:
+
+```bash
+cargo build --release --manifest-path clarust-builder/Cargo.toml
+clarust-builder/target/release/clarust-builder build --repo . --variant <variant>
+```
+
+Варианты: `a7xx`, `a7xx-oneui`, `a8xx`, `a8xx-patched`, `unified`.
+Готовый ZIP: `turnip_workdir/Clarust-v.1.0_<variant>.zip`.
+
+Что внутри:
+
+- `clarust-builder/` — Rust-сборщик (скачивает NDK/Mesa, применяет патчи, собирает, упаковывает ZIP, проверяет пакет).
+- `clarust-patcher/` — Rust-патчер исходников Mesa (используется билдром).
+- `clarust-icd/` — небольшой Rust Vulkan ICD shim (`libvulkan_clarust.so`), лежит в ZIP как доп. файл.
+- `patches/` — `.patch`-файлы для Mesa/Turnip.
+
+Важно: loader-facing файл в ZIP — настоящий Turnip (`vulkan.adXXxx.so` / `vulkan.clarust.so` для unified), а не Rust-shim.
 

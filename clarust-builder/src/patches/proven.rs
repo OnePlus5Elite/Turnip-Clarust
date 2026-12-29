@@ -1,7 +1,6 @@
-//! Patching sequence used by the verified build path (`build_turnip.sh`).
+//! Verified patching sequence (originally proven in the shell build, now Rust-only).
 //!
-//! The hand-written ports in the sibling modules are kept for experimentation,
-//! but CI must use this module: it delegates the actual source edits to
+//! CI uses this module: it delegates the actual source edits to
 //! `clarust-patcher`, the same Rust code that produced the working packages.
 
 use std::fs;

@@ -23,6 +23,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      # Verified Mesa commit from the Clarust-v.1.0 release (all 5 variants green).
+      # Bump deliberately and verify all 5 variants; upstream main breaks anchors.
+      MESA_COMMIT: "3be3a5b074ded9af18d47c152ffccf92f831fa1c"
     strategy:
       fail-fast: false
       matrix:

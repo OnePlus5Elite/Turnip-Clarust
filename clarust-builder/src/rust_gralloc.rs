@@ -19,7 +19,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
 
 pub const RUST_GRALLOC_MARKER: &[u8] = b"clarust-gralloc-aimapper-rs-v1";
 
@@ -123,30 +122,28 @@ fn build_rust_object(workdir: &Path, ndk_bin: &Path, cver: u32, repo: &Path) -> 
         .env("AR_aarch64_linux_android", &llvm_ar);
     run_capture(&mut cmd, "cargo rustc gralloc-aimapper-rs (--emit=obj)")?;
 
-    let deps_dir = target_dir.join("aarch64-linux-android/release/deps");
-    let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for entry in fs::read_dir(&deps_dir)
-        .map_err(|e| format!("read_dir {}: {e}", deps_dir.display()))?
-    {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("gralloc_aimapper_rs-") && name.ends_with(".o") {
-            let mtime = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            candidates.push((mtime, entry.path()));
-        }
-    }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    // Cargo <1.9x puts .o in release/deps/, newer Cargo (e.g. 1.101 with the
+    // build-dir layout) puts it in release/build/gralloc-aimapper-rs/<hash>/out/
+    // without creating release/deps at all. Search release/ recursively.
+    let release_dir = target_dir.join("aarch64-linux-android/release");
+    let mut candidates = Vec::new();
+    collect_rust_objects(&release_dir, &mut candidates)
+        .map_err(|e| format!("поиск .o в {}: {e}", release_dir.display()))?;
+    candidates.sort();
     if candidates.len() != 1 {
         return Err(format!(
-            "ожидался ровно один gralloc_aimapper_rs-*.o (codegen-units=1), найдено {} в {}",
+            "ожидался ровно один gralloc_aimapper_rs-*.o (codegen-units=1), найдено {} в {}: {:?}",
             candidates.len(),
-            deps_dir.display()
+            release_dir.display(),
+            candidates
         ));
     }
-    let obj = candidates.into_iter().next().map(|(_, p)| p).unwrap();
+    let obj = candidates.into_iter().next().unwrap();
+    println!(
+        "rust-gralloc: получен объектный файл {} ({} байт)",
+        obj.display(),
+        fs::metadata(&obj).map(|m| m.len()).unwrap_or(0)
+    );
 
     // Must export u_gralloc_aimapper_create.
     let mut nm_def = Command::new(&llvm_nm);
@@ -171,6 +168,28 @@ fn build_rust_object(workdir: &Path, ndk_bin: &Path, cver: u32, repo: &Path) -> 
     }
 
     Ok(obj)
+}
+
+/// Recursively collect `gralloc_aimapper_rs-*.o` under `dir`, skipping
+/// incremental compilation caches. Works for both classic `deps/` layout and
+/// Cargo 1.101 `build/<pkg>/<hash>/out/` layout.
+fn collect_rust_objects(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name != "incremental" {
+                collect_rust_objects(&path, out)?;
+            }
+        } else if name.starts_with("gralloc_aimapper_rs-") && name.ends_with(".o") {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 pub fn apply(repo: &Path, workdir: &Path, mesa_dir: &Path, ndk_bin: &Path) -> Result<(), String> {
@@ -320,6 +339,69 @@ idep_u_gralloc = declare_dependency(
         assert!(contains_subslice(b"hello clarust-gralloc-aimapper-rs-v1!", RUST_GRALLOC_MARKER));
         assert!(!contains_subslice(b"clarust", RUST_GRALLOC_MARKER));
         assert!(!contains_subslice(b"", RUST_GRALLOC_MARKER));
+    }
+
+    fn with_fake_release_tree(rel_files: &[&str], check: impl FnOnce(Vec<PathBuf>)) {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!(
+            "clarust-rg-test-{}-{}",
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let release = base.join("release");
+        for rel in rel_files {
+            let p = release.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"fake").unwrap();
+        }
+        let mut found = Vec::new();
+        collect_rust_objects(&release, &mut found).unwrap();
+        found.sort();
+        check(found);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn finds_object_in_classic_deps_layout() {
+        with_fake_release_tree(
+            &[
+                "deps/gralloc_aimapper_rs-abc123.o",
+                "deps/gralloc_aimapper_rs-abc123.d",
+                "deps/libgralloc_aimapper_rs-abc123.a",
+                ".proot.l2s.libgralloc_aimapper_rs-abc123.a.0000",
+            ],
+            |found| {
+                assert_eq!(found.len(), 1);
+                assert!(found[0].ends_with("deps/gralloc_aimapper_rs-abc123.o"));
+            },
+        );
+    }
+
+    #[test]
+    fn finds_object_in_cargo_1_101_build_dir_layout() {
+        with_fake_release_tree(
+            &[
+                "build/gralloc-aimapper-rs/454df9/out/gralloc_aimapper_rs-454df9.o",
+                "build/gralloc-aimapper-rs/454df9/out/libgralloc_aimapper_rs-454df9.a",
+                "libgralloc_aimapper_rs.a",
+                "incremental/gralloc_aimapper_rs-junk/gralloc_aimapper_rs-inc.o",
+            ],
+            |found| {
+                assert_eq!(found.len(), 1);
+                assert!(found[0]
+                    .to_string_lossy()
+                    .ends_with("build/gralloc-aimapper-rs/454df9/out/gralloc_aimapper_rs-454df9.o"));
+            },
+        );
+    }
+
+    #[test]
+    fn missing_release_dir_gives_empty_list_not_error() {
+        let mut out = Vec::new();
+        collect_rust_objects(Path::new("/nonexistent-path-rust-gralloc-xyz"), &mut out).unwrap();
+        assert!(out.is_empty());
     }
 }
 

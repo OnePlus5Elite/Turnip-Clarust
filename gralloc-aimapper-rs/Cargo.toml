@@ -1,0 +1,21 @@
+[package]
+name = "gralloc-aimapper-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of Mesa's u_gralloc_aimapper.c (IMapper v5 stable-C backend via SP-HAL)"
+license = "MIT"
+
+[lib]
+name = "gralloc_aimapper_rs"
+crate-type = ["staticlib"]
+
+# Built via `cargo rustc --emit=obj` into one prebuilt .o linked inside Mesa's
+# lib_mesa_u_gralloc (hence inside libvulkan_freedreno.so).
+# Keep lto off and codegen-units=1 so --emit=obj yields one ELF .o for NDK ld.lld,
+# and panic=abort so no unwind personality is pulled in.
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+panic = "abort"
+strip = false

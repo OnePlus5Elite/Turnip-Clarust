@@ -1,4 +1,5 @@
 mod patches;
+mod rust_gralloc;
 mod verify;
 
 use std::env;
@@ -196,6 +197,11 @@ fn build(repo: &Path, variant: &str) -> Result<(), String> {
     env::set_current_dir(&mesa_dir).map_err(|e| e.to_string())?;
     patches::android_ndk::apply_android_ndk_fixes(&mesa_dir).map_err(|e| e.to_string())?;
     env::set_current_dir(&old_cwd).map_err(|e| e.to_string())?;
+
+    // optional Rust AIMapper gralloc backend (AIMAPPER_RUST=1); default is C
+    if rust_gralloc::enabled() {
+        rust_gralloc::apply(repo, &workdir, &mesa_dir, &ndk_bin)?;
+    }
 
     // build android
     build_android(&workdir, &install_dir, &ndk_bin, &mesa_dir)?;

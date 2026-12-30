@@ -94,5 +94,121 @@ pub fn verify_package(workdir: &Path, variant: &str) -> Result<(), String> {
         ));
     }
 
+    if std::env::var("AIMAPPER_RUST").map(|v| v == "1").unwrap_or(false) {
+        verify_rust_gralloc_inside_driver(workdir, &pkg_dir, &install_lib, &archive, lib_name)?;
+    }
+
+    Ok(())
+}
+
+const RUST_GRALLOC_MARKER: &[u8] = b"clarust-gralloc-aimapper-rs-v1";
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    haystack[..=haystack.len() - needle.len()]
+        .iter()
+        .enumerate()
+        .any(|(i, &b)| b == first && &haystack[i..i + needle.len()] == needle)
+}
+
+/// Extra checks for AIMAPPER_RUST=1: the Rust backend must be linked INSIDE
+/// Turnip's own driver binary, not shipped as a side library.
+fn verify_rust_gralloc_inside_driver(
+    workdir: &Path,
+    pkg_dir: &Path,
+    install_lib: &Path,
+    archive: &Path,
+    lib_name: &str,
+) -> Result<(), String> {
+    let install_turnip = install_lib.join("libvulkan_freedreno.so");
+    let pkg_entry = pkg_dir.join(lib_name);
+
+    let install_bytes = fs::read(&install_turnip)
+        .map_err(|e| format!("read {}: {e}", install_turnip.display()))?;
+    if !contains_subslice(&install_bytes, RUST_GRALLOC_MARKER) {
+        return Err("AIMAPPER_RUST=1: маркер Rust gralloc не найден в install/lib/libvulkan_freedreno.so".into());
+    }
+
+    let pkg_bytes = fs::read(&pkg_entry)
+        .map_err(|e| format!("read {}: {e}", pkg_entry.display()))?;
+    if !contains_subslice(&pkg_bytes, RUST_GRALLOC_MARKER) {
+        return Err(format!(
+            "AIMAPPER_RUST=1: маркер Rust gralloc не найден в entrypoint пакета {}",
+            pkg_entry.display()
+        ));
+    }
+
+    // Read the entry straight out of the ZIP archive to prove the ZIP itself
+    // contains the Rust-enabled Turnip binary.
+    let zipped = Command::new("unzip")
+        .arg("-p")
+        .arg(archive)
+        .arg(lib_name)
+        .output()
+        .map_err(|e| format!("unzip -p: {e}"))?;
+    if !zipped.status.success() || zipped.stdout.len() != install_bytes.len() {
+        return Err(format!(
+            "unzip -p {} {} вернул {} байт (ожидалось {}), status {}",
+            archive.display(),
+            lib_name,
+            zipped.stdout.len(),
+            install_bytes.len(),
+            zipped.status
+        ));
+    }
+    if !contains_subslice(&zipped.stdout, RUST_GRALLOC_MARKER) {
+        return Err(format!(
+            "AIMAPPER_RUST=1: внутри ZIP {lib_name} нет маркера Rust gralloc"
+        ));
+    }
+
+    // Unstripped build-tree .so: marker + defined u_gralloc_aimapper_create symbol.
+    let unstripped = workdir
+        .join("mesa")
+        .join("build-android-aarch64/src/freedreno/vulkan/libvulkan_freedreno.so");
+    if !unstripped.is_file() {
+        return Err(format!("не найден unstripped драйвер {}", unstripped.display()));
+    }
+    let unstripped_bytes = fs::read(&unstripped)
+        .map_err(|e| format!("read {}: {e}", unstripped.display()))?;
+    if !contains_subslice(&unstripped_bytes, RUST_GRALLOC_MARKER) {
+        return Err("маркер Rust gralloc не найден в unstripped libvulkan_freedreno.so".into());
+    }
+
+    let ndk_nm = workdir.join(
+        "android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm",
+    );
+    let mut nm_cmd = if ndk_nm.is_file() {
+        Command::new(&ndk_nm)
+    } else {
+        Command::new("nm")
+    };
+    let nm_out = nm_cmd
+        .arg(&unstripped)
+        .output()
+        .map_err(|e| format!("nm {}: {e}", unstripped.display()))?;
+    if !nm_out.status.success() {
+        return Err(format!("nm {} завершился с ошибкой {}", unstripped.display(), nm_out.status));
+    }
+    let sym_text = String::from_utf8_lossy(&nm_out.stdout);
+    let found_sym = sym_text.lines().any(|line| {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        cols.len() >= 2
+            && cols[cols.len() - 1] == "u_gralloc_aimapper_create"
+            && matches!(cols[cols.len() - 2], "t" | "T")
+    });
+    if !found_sym {
+        return Err(format!(
+            "в unstripped {} не найден определённый символ u_gralloc_aimapper_create (t/T)",
+            unstripped.display()
+        ));
+    }
+
+    println!(
+        "OK AIMAPPER_RUST=1: Rust gralloc вшит внутрь драйвера ({lib_name} в ZIP, символ u_gralloc_aimapper_create и маркер на месте)"
+    );
     Ok(())
 }

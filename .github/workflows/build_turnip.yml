@@ -27,6 +27,9 @@ jobs:
       # Verified Mesa commit from the Clarust-v.1.0 release (all 5 variants green).
       # Bump deliberately and verify all 5 variants; upstream main breaks anchors.
       MESA_COMMIT: "3be3a5b074ded9af18d47c152ffccf92f831fa1c"
+      # Link Rust AIMapper gralloc backend into Mesa's own driver binary.
+      # Unset (or != "1") keeps the original C u_gralloc_aimapper.c build.
+      AIMAPPER_RUST: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -51,12 +54,104 @@ jobs:
           cargo build --release --manifest-path clarust-builder/Cargo.toml
           clarust-builder/target/release/clarust-builder build \
             --repo "$GITHUB_WORKSPACE" --variant "$VARIANT"
+      - name: Verify Rust gralloc marker inside ZIP and driver .so
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, zipfile
+
+          variant = "${{ matrix.variant }}"
+          suffixes = {
+              "a7xx": "A7xx",
+              "a7xx-oneui": "A7xx-OneUI",
+              "a8xx": "A8xx",
+              "a8xx-patched": "A8xx-Patched",
+              "unified": "Unified",
+          }
+          libs = {
+              "a7xx": "vulkan.ad07xx.so",
+              "a7xx-oneui": "vulkan.ad07xx.so",
+              "a8xx": "vulkan.ad08xx.so",
+              "a8xx-patched": "vulkan.ad08xx.so",
+              "unified": "vulkan.clarust.so",
+          }
+          marker = b"clarust-gralloc-aimapper-rs-v1"
+          zpath = pathlib.Path(f"turnip_workdir/Clarust-v.1.0_{suffixes[variant]}.zip")
+          lib_name = libs[variant]
+          assert zpath.is_file(), f"missing ZIP {zpath}"
+          with zipfile.ZipFile(zpath) as z:
+              names = sorted(z.namelist())
+              print("ZIP entries:", names)
+              data = z.read(lib_name)
+          assert marker in data, f"Rust gralloc marker missing in {lib_name} inside {zpath}"
+          print(f"OK: marker present in {lib_name} inside {zpath} ({len(data)} bytes)")
+
+          unstripped = pathlib.Path(
+              "turnip_workdir/mesa/build-android-aarch64/src/freedreno/vulkan/libvulkan_freedreno.so"
+          )
+          assert unstripped.is_file(), f"missing {unstripped}"
+          assert marker in unstripped.read_bytes(), "marker missing in unstripped libvulkan_freedreno.so"
+          print("OK: marker present in unstripped libvulkan_freedreno.so")
+
+          nms = list(pathlib.Path("turnip_workdir/android-ndk-r29").glob(
+              "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          ))
+          assert nms, "llvm-nm not found in NDK"
+          nm_out = subprocess.check_output([str(nms[0]), str(unstripped)], text=True)
+          found = any(
+              len(line.split()) >= 2
+              and line.split()[-1] == "u_gralloc_aimapper_create"
+              and line.split()[-2] in ("t", "T")
+              for line in nm_out.splitlines()
+          )
+          assert found, "u_gralloc_aimapper_create symbol not defined in unstripped libvulkan_freedreno.so"
+          print("OK: u_gralloc_aimapper_create defined in libvulkan_freedreno.so")
+          PY
       - name: Locate ZIP
         id: zip
         run: |
           archive=$(ls turnip_workdir/Clarust-v.1.0_*.zip)
           test -f "$archive"
           echo "path=$archive" >> "$GITHUB_OUTPUT"
+      - name: Publish test ZIP to test prerelease (never touches Clarust-v.1.0)
+        id: publish_test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="${{ steps.zip.outputs.path }}"
+          test -f "$archive"
+          unzip -tq "$archive"
+          tag="test-rust-gralloc-${{ matrix.variant }}"
+          title="Clarust rust-gralloc test (${{ matrix.variant }})"
+          notes="Тестовая сборка ветки \`rust-gralloc\`: AIMapper gralloc на Rust вшит внутрь драйвера Mesa. Это не замена релиза Clarust-v.1.0 (его тег и файлы не менялись). Коммит: $GITHUB_SHA"
+          asset_name="$(basename "$archive")"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${asset_name}"
+
+          publish_one() {
+            if gh release create "$tag" "$archive" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --latest=false --title "$title" --notes "$notes"; then
+              return 0
+            fi
+            echo "create failed (maybe release already exists or network error); trying upload --clobber..." >&2
+            gh release upload "$tag" "$archive" --repo "$GITHUB_REPOSITORY" --clobber
+          }
+
+          ok=0
+          for i in 1 2 3 4 5; do
+            if publish_one; then
+              ok=1
+              break
+            fi
+          done
+          test "$ok" = "1"
+
+          # Verify the public asset actually exists and is downloadable metadata-wise
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' | grep -Fx "$asset_name"
+
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Direct ZIP URL: $url"
+          printf '[Скачать тестовый ZIP (%s)](%s)\n' "${{ matrix.variant }}" "$url" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         id: upload
         continue-on-error: true
@@ -64,15 +159,3 @@ jobs:
           name: Clarust-v.1.0-${{ matrix.variant }}
           path: turnip_workdir/package/
           if-no-files-found: error
-      - name: Save ZIP in a private draft if artifact upload fails
-        if: steps.upload.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          archive="${{ steps.zip.outputs.path }}"
-          unzip -tq "$archive"
-          release_url=$(gh release create "ci-clarust-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.variant }}" \
-            "$archive" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "Clarust-v.1.0 ${{ matrix.variant }} build ${GITHUB_RUN_NUMBER}" \
-            --notes "GitHub Actions could not store the build artifact. This draft contains the ZIP from the build.")
-          printf '[Download the ZIP from the draft release](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"

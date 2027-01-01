@@ -10,6 +10,7 @@ Thumbs.db
 clarust-icd/target/
 clarust-patcher/target/
 gralloc-aimapper-rs/target/
+freedreno-fdl-rs/target/
 
 # Rust builder
 /clarust-builder/target/

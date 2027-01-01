@@ -1,0 +1,22 @@
+[package]
+name = "freedreno-fdl-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of Mesa's FDL module (fd6_format_table.c, fd6_layout.c, freedreno_layout.c)"
+license = "MIT"
+
+[lib]
+name = "freedreno_fdl_rs"
+crate-type = ["rlib"]
+
+# Built via `cargo rustc --release --lib --target aarch64-linux-android -- --emit=obj`
+# into one freestanding ELF .o linked inside Mesa's libfreedreno_layout.
+# crate-type = rlib + zero panic paths means no #[panic_handler] is required and
+# no `rust_begin_unwind` symbol is defined or referenced (AIMapper already
+# provides its own `rust_begin_unwind`).
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+panic = "abort"
+strip = false

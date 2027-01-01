@@ -15,6 +15,14 @@ on:
           - a7xx
           - a7xx-oneui
           - unified
+      rust_fdl:
+        description: "FDL backend: 1 = Rust (freedreno-fdl-rs), 0 = stock C FDL"
+        required: false
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "0"
 
 permissions:
   contents: write
@@ -30,6 +38,9 @@ jobs:
       # Link Rust AIMapper gralloc backend into Mesa's own driver binary.
       # Unset (or != "1") keeps the original C u_gralloc_aimapper.c build.
       AIMAPPER_RUST: "1"
+      # Rust FDL backend (16 functions of fd6_format_table.c, fd6_layout.c,
+      # freedreno_layout.c) inside libfreedreno_layout. "1" = Rust, else stock C.
+      TURNIP_RUST_FDL: ${{ github.event.inputs.rust_fdl || '1' }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,12 +65,15 @@ jobs:
           cargo build --release --manifest-path clarust-builder/Cargo.toml
           clarust-builder/target/release/clarust-builder build \
             --repo "$GITHUB_WORKSPACE" --variant "$VARIANT"
-      - name: Verify Rust gralloc marker inside ZIP and driver .so
+      - name: Verify Rust gralloc + FDL markers/symbols (or stock C FDL when off)
         run: |
           python3 - <<'PY'
-          import pathlib, subprocess, zipfile
+          import os, pathlib, subprocess, zipfile
 
           variant = "${{ matrix.variant }}"
+          fdl_rust = os.environ.get("TURNIP_RUST_FDL", "0") == "1"
+          print(f"TURNIP_RUST_FDL={os.environ.get('TURNIP_RUST_FDL')!r} -> fdl_rust={fdl_rust}")
+
           suffixes = {
               "a7xx": "A7xx",
               "a7xx-oneui": "A7xx-OneUI",
@@ -75,6 +89,7 @@ jobs:
               "unified": "vulkan.clarust.so",
           }
           marker = b"clarust-gralloc-aimapper-rs-v1"
+          fdl_marker = b"clarust-fdl-rs-v1"
           zpath = pathlib.Path(f"turnip_workdir/Clarust-v.1.0_{suffixes[variant]}.zip")
           lib_name = libs[variant]
           assert zpath.is_file(), f"missing ZIP {zpath}"
@@ -83,28 +98,111 @@ jobs:
               print("ZIP entries:", names)
               data = z.read(lib_name)
           assert marker in data, f"Rust gralloc marker missing in {lib_name} inside {zpath}"
-          print(f"OK: marker present in {lib_name} inside {zpath} ({len(data)} bytes)")
+          print(f"OK: gralloc marker present in {lib_name} inside {zpath} ({len(data)} bytes)")
 
-          unstripped = pathlib.Path(
-              "turnip_workdir/mesa/build-android-aarch64/src/freedreno/vulkan/libvulkan_freedreno.so"
-          )
+          build_dir = pathlib.Path("turnip_workdir/mesa/build-android-aarch64")
+          unstripped = build_dir / "src/freedreno/vulkan/libvulkan_freedreno.so"
           assert unstripped.is_file(), f"missing {unstripped}"
-          assert marker in unstripped.read_bytes(), "marker missing in unstripped libvulkan_freedreno.so"
-          print("OK: marker present in unstripped libvulkan_freedreno.so")
+          unstripped_bytes = unstripped.read_bytes()
+          assert marker in unstripped_bytes, "gralloc marker missing in unstripped libvulkan_freedreno.so"
+          print("OK: gralloc marker present in unstripped libvulkan_freedreno.so")
 
           nms = list(pathlib.Path("turnip_workdir/android-ndk-r29").glob(
               "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           ))
           assert nms, "llvm-nm not found in NDK"
-          nm_out = subprocess.check_output([str(nms[0]), str(unstripped)], text=True)
-          found = any(
-              len(line.split()) >= 2
-              and line.split()[-1] == "u_gralloc_aimapper_create"
-              and line.split()[-2] in ("t", "T")
-              for line in nm_out.splitlines()
-          )
-          assert found, "u_gralloc_aimapper_create symbol not defined in unstripped libvulkan_freedreno.so"
+          nm_bin = nms[0]
+          ar_bin = nm_bin.parent / "llvm-ar"
+          assert ar_bin.is_file(), f"llvm-ar not found at {ar_bin}"
+
+          nm_out = subprocess.check_output([str(nm_bin), str(unstripped)], text=True)
+          def sym_defined(text, name):
+              return any(
+                  len(line.split()) >= 3
+                  and line.split()[-1] == name
+                  and line.split()[-2] in ("t", "T")
+                  for line in text.splitlines()
+              )
+          assert sym_defined(nm_out, "u_gralloc_aimapper_create"), "u_gralloc_aimapper_create not defined in .so"
           print("OK: u_gralloc_aimapper_create defined in libvulkan_freedreno.so")
+
+          # Original 3 C FDL source files must never be edited on disk in either mode.
+          c_files = [
+              "src/freedreno/fdl/fd6_format_table.c",
+              "src/freedreno/fdl/fd6_layout.c",
+              "src/freedreno/fdl/freedreno_layout.c",
+          ]
+          subprocess.check_call(["git", "-C", "turnip_workdir/mesa", "diff", "--exit-code", "--", *c_files])
+          print("OK: all 3 C FDL source files are byte-identical to upstream Mesa git")
+
+          fdl_meson = "src/freedreno/fdl/meson.build"
+          meson_diff_rc = subprocess.run(
+              ["git", "-C", "turnip_workdir/mesa", "diff", "--quiet", "--", fdl_meson]
+          ).returncode
+
+          lib_a = build_dir / "src/freedreno/fdl/libfreedreno_layout.a"
+          assert lib_a.is_file(), f"missing {lib_a}"
+          lib_a_bytes = lib_a.read_bytes()
+          members = [
+              m.strip() for m in subprocess.check_output([str(ar_bin), "t", str(lib_a)], text=True).splitlines()
+              if m.strip()
+          ]
+          print("libfreedreno_layout.a members:", members)
+          lib_a_nm = subprocess.check_output([str(nm_bin), str(lib_a)], text=True)
+
+          removed_objs = ["fd6_format_table.c.o", "fd6_layout.c.o", "freedreno_layout.c.o"]
+          def has_member(objs, name):
+              return any(m == name or m.endswith("/" + name) for m in objs)
+
+          if fdl_rust:
+              assert meson_diff_rc != 0, "TURNIP_RUST_FDL=1 but FDL meson.build was not patched"
+              assert fdl_marker in data, f"FDL Rust marker missing in {lib_name} inside ZIP"
+              assert fdl_marker in unstripped_bytes, "FDL Rust marker missing in unstripped .so"
+              assert fdl_marker in lib_a_bytes, "FDL Rust marker missing in libfreedreno_layout.a"
+              print("OK: clarust-fdl-rs-v1 marker in ZIP entrypoint, unstripped .so and libfreedreno_layout.a")
+
+              for ro in removed_objs:
+                  assert not has_member(members, ro), f"C object {ro} still present in libfreedreno_layout.a"
+              assert any("fdl_rs" in m and m.endswith(".o") for m in members), "fdl_rs.o not in libfreedreno_layout.a"
+              print("OK: 3 C FDL .o removed from archive, Rust fdl_rs.o present")
+
+              all_16 = [
+                  "fd6_color_format", "fd6_color_format_supported", "fd6_color_swap",
+                  "fd6_pipe2depth", "fd6_texture_format", "fd6_texture_format_supported",
+                  "fd6_texture_swap", "fd6_vertex_format", "fd6_vertex_swap",
+                  "fdl6_get_ubwc_blockwidth", "fdl6_layout_image", "fdl6_layout_multiplanar_image",
+                  "fdl_dump_layout", "fdl_get_sparse_block_size", "fdl_layout_buffer",
+                  "fdl_tile_mode_desc",
+              ]
+              for s in all_16:
+                  assert sym_defined(lib_a_nm, s), f"{s} not defined in libfreedreno_layout.a"
+              assert any(
+                  line.split()[-1] == "RUST_FDL_MARKER" and len(line.split()) >= 3 and line.split()[-2] != "U"
+                  for line in lib_a_nm.splitlines()
+              ), "RUST_FDL_MARKER not defined in libfreedreno_layout.a"
+              print("OK: all 16 FDL symbols + RUST_FDL_MARKER defined in libfreedreno_layout.a")
+
+              # Subset directly referenced by Turnip Vulkan (survives --gc-sections).
+              so_core = [
+                  "fdl6_layout_image", "fdl6_get_ubwc_blockwidth", "fdl_get_sparse_block_size",
+                  "fdl_dump_layout",
+                  "fd6_color_format", "fd6_color_format_supported", "fd6_color_swap",
+                  "fd6_texture_format", "fd6_texture_format_supported", "fd6_texture_swap",
+                  "fd6_vertex_format", "fd6_vertex_swap",
+              ]
+              for s in so_core:
+                  assert sym_defined(nm_out, s), f"{s} not defined in libvulkan_freedreno.so"
+              print(f"OK: {len(so_core)} Rust FDL symbols defined in libvulkan_freedreno.so")
+          else:
+              assert meson_diff_rc == 0, "TURNIP_RUST_FDL=0 but FDL meson.build was modified"
+              assert fdl_marker not in data, "FDL Rust marker UNEXPECTEDLY found in C-mode ZIP entrypoint"
+              assert fdl_marker not in unstripped_bytes, "FDL Rust marker UNEXPECTEDLY found in C-mode .so"
+              assert fdl_marker not in lib_a_bytes, "FDL Rust marker UNEXPECTEDLY found in C-mode libfreedreno_layout.a"
+              for ro in removed_objs:
+                  assert has_member(members, ro), f"stock C object {ro} missing in C-mode libfreedreno_layout.a"
+              assert not any("fdl_rs" in m and m.endswith(".o") for m in members), "Rust fdl_rs.o found in C-mode archive"
+              assert sym_defined(nm_out, "fdl6_layout_image"), "C fdl6_layout_image not defined in C-mode .so"
+              print("OK: C FDL mode clean — no Rust FDL marker/objects, stock C objects present, meson.build untouched")
           PY
       - name: Locate ZIP
         id: zip
@@ -120,9 +218,9 @@ jobs:
           archive="${{ steps.zip.outputs.path }}"
           test -f "$archive"
           unzip -tq "$archive"
-          tag="test-rust-gralloc-${{ matrix.variant }}"
-          title="Clarust rust-gralloc test (${{ matrix.variant }})"
-          notes="Тестовая сборка ветки \`rust-gralloc\`: AIMapper gralloc на Rust вшит внутрь драйвера Mesa. Это не замена релиза Clarust-v.1.0 (его тег и файлы не менялись). Коммит: $GITHUB_SHA"
+          tag="test-rust-fdl-${TURNIP_RUST_FDL}-${{ matrix.variant }}"
+          title="Clarust rust-fdl test (TURNIP_RUST_FDL=${TURNIP_RUST_FDL}, ${{ matrix.variant }})"
+          notes="Тестовая сборка ветки \`rust-fdl\` с \`TURNIP_RUST_FDL=${TURNIP_RUST_FDL}\` (\`1\` — FDL на Rust, \`0\` — штатный C FDL; AIMapper gralloc — Rust). Это не замена релиза Clarust-v.1.0 (его тег и файлы не менялись). Коммит: $GITHUB_SHA"
           asset_name="$(basename "$archive")"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${asset_name}"
 

@@ -1,4 +1,5 @@
 mod patches;
+mod rust_fdl;
 mod rust_gralloc;
 mod verify;
 
@@ -203,6 +204,9 @@ fn build(repo: &Path, variant: &str) -> Result<(), String> {
         rust_gralloc::apply(repo, &workdir, &mesa_dir, &ndk_bin)?;
     }
 
+    // optional Rust FDL backend (TURNIP_RUST_FDL=1); returns immediately at != "1"
+    rust_fdl::apply(repo, &workdir, &mesa_dir, &ndk_bin)?;
+
     // build android
     build_android(&workdir, &install_dir, &ndk_bin, &mesa_dir)?;
 
@@ -301,6 +305,10 @@ endian = 'little'
         .env("STRIP","llvm-strip").env("OBJDUMP","llvm-objdump").env("OBJCOPY","llvm-objcopy")
         .env("LDFLAGS","-fuse-ld=lld").env("CFLAGS", cflags).env("CXXFLAGS", cxxflags);
     run(&mut cmd, "meson setup");
+
+    // Must run after meson setup (generated headers) and before ninja install.
+    // No-op unless TURNIP_RUST_FDL=1.
+    rust_fdl::verify_abi_after_meson(workdir, mesa_dir, ndk_bin)?;
 
     let mut ninja = Command::new("ninja");
     ninja.args(["-C"]).arg(&build_dir).arg("install")

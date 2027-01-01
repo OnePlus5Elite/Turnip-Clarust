@@ -140,9 +140,11 @@ jobs:
               ["git", "-C", "turnip_workdir/mesa", "diff", "--quiet", "--", fdl_meson]
           ).returncode
 
+          # Note: NDK llvm-ar creates a THIN archive here — members are external
+          # .o paths, so raw .a bytes do not contain member strings. Verify
+          # archive contents via llvm-ar t and symbols via llvm-nm instead.
           lib_a = build_dir / "src/freedreno/fdl/libfreedreno_layout.a"
           assert lib_a.is_file(), f"missing {lib_a}"
-          lib_a_bytes = lib_a.read_bytes()
           members = [
               m.strip() for m in subprocess.check_output([str(ar_bin), "t", str(lib_a)], text=True).splitlines()
               if m.strip()
@@ -158,8 +160,7 @@ jobs:
               assert meson_diff_rc != 0, "TURNIP_RUST_FDL=1 but FDL meson.build was not patched"
               assert fdl_marker in data, f"FDL Rust marker missing in {lib_name} inside ZIP"
               assert fdl_marker in unstripped_bytes, "FDL Rust marker missing in unstripped .so"
-              assert fdl_marker in lib_a_bytes, "FDL Rust marker missing in libfreedreno_layout.a"
-              print("OK: clarust-fdl-rs-v1 marker in ZIP entrypoint, unstripped .so and libfreedreno_layout.a")
+              print("OK: clarust-fdl-rs-v1 marker in ZIP entrypoint and unstripped .so")
 
               for ro in removed_objs:
                   assert not has_member(members, ro), f"C object {ro} still present in libfreedreno_layout.a"
@@ -197,7 +198,6 @@ jobs:
               assert meson_diff_rc == 0, "TURNIP_RUST_FDL=0 but FDL meson.build was modified"
               assert fdl_marker not in data, "FDL Rust marker UNEXPECTEDLY found in C-mode ZIP entrypoint"
               assert fdl_marker not in unstripped_bytes, "FDL Rust marker UNEXPECTEDLY found in C-mode .so"
-              assert fdl_marker not in lib_a_bytes, "FDL Rust marker UNEXPECTEDLY found in C-mode libfreedreno_layout.a"
               for ro in removed_objs:
                   assert has_member(members, ro), f"stock C object {ro} missing in C-mode libfreedreno_layout.a"
               assert not any("fdl_rs" in m and m.endswith(".o") for m in members), "Rust fdl_rs.o found in C-mode archive"

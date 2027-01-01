@@ -178,8 +178,8 @@ jobs:
               for s in all_16:
                   assert sym_defined(lib_a_nm, s), f"{s} not defined in libfreedreno_layout.a"
               assert any(
-                  line.split()[-1] == "RUST_FDL_MARKER" and len(line.split()) >= 3 and line.split()[-2] != "U"
-                  for line in lib_a_nm.splitlines()
+                  len(p) >= 3 and p[-1] == "RUST_FDL_MARKER" and p[-2] != "U"
+                  for p in (line.split() for line in lib_a_nm.splitlines())
               ), "RUST_FDL_MARKER not defined in libfreedreno_layout.a"
               print("OK: all 16 FDL symbols + RUST_FDL_MARKER defined in libfreedreno_layout.a")
 
